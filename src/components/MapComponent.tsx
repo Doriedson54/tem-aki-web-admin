@@ -125,7 +125,6 @@ function LeafletMapComponent({
             dragging
             doubleClickZoom
             zoomControl
-            tap
             className={`rounded-xl z-0 overflow-hidden touch-auto [touch-action:auto] ${className}`}
         >
             <MapViewSync center={center} zoom={zoom} />

@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { LayoutDashboard, Store, Grid, MessageSquare, LogOut, Menu, X, ListTree } from "lucide-react";
+import { BarChart3, LayoutDashboard, Store, Grid, MessageSquare, LogOut, Menu, X, ListTree } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../components/ui/Button";
 import { useAuth } from "../contexts/AuthContext";
@@ -13,6 +13,7 @@ export function AdminLayout() {
 
     const navItems = [
         { path: "/admin", label: "Dashboard", icon: LayoutDashboard },
+        { path: "/admin/statistics", label: "Estatísticas", icon: BarChart3 },
         { path: "/admin/businesses", label: "Negócios", icon: Store },
         { path: "/admin/categories", label: "Categorias", icon: Grid },
         { path: "/admin/subcategories", label: "Subcategorias", icon: ListTree },
@@ -22,12 +23,12 @@ export function AdminLayout() {
     const toggleMenu = () => setIsMobileMenuOpen(!isMobileMenuOpen);
 
     return (
-        <div className="flex h-screen bg-surface-page">
+        <div className="flex h-screen bg-surface-page print:block print:h-auto">
             {isMobileMenuOpen && (
                 <div className="fixed inset-0 bg-black/50 z-40 md:hidden" onClick={toggleMenu}></div>
             )}
 
-            <aside className={`fixed md:static inset-y-0 left-0 z-50 w-64 bg-surface-card border-r border-border-subtle shadow-card transform ${isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"} md:translate-x-0 transition-transform duration-300 ease-in-out`}>
+            <aside className={`fixed md:static inset-y-0 left-0 z-50 w-64 bg-surface-card border-r border-border-subtle shadow-card transform ${isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"} md:translate-x-0 transition-transform duration-300 ease-in-out print:hidden`}>
                 <div className="h-full flex flex-col">
                     <div className="p-space-6 border-b border-border-subtle flex justify-between items-center gap-space-3">
                         <Link to="/" className="min-w-0">
@@ -52,8 +53,8 @@ export function AdminLayout() {
                                     to={item.path}
                                     onClick={() => setIsMobileMenuOpen(false)}
                                     className={`flex items-center gap-3 px-4 py-3 rounded-radius-lg transition-colors ${isActive
-                                            ? "bg-action-primary/10 text-action-primary font-medium"
-                                            : "text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
+                                        ? "bg-action-primary/10 text-action-primary font-medium"
+                                        : "text-text-secondary hover:bg-surface-subtle hover:text-text-primary"
                                         }`}
                                 >
                                     <Icon className="h-5 w-5" />
@@ -79,15 +80,15 @@ export function AdminLayout() {
                 </div>
             </aside>
 
-            <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-                <header className="md:hidden bg-surface-card shadow-card p-4 flex items-center gap-4 border-b border-border-subtle">
+            <main className="flex-1 flex flex-col min-h-0 overflow-hidden print:block print:h-auto print:overflow-visible">
+                <header className="md:hidden bg-surface-card shadow-card p-4 flex items-center gap-4 border-b border-border-subtle print:hidden">
                     <button onClick={toggleMenu} className="text-text-muted">
                         <Menu className="h-6 w-6" />
                     </button>
                     <img src={logo} alt="Tem Aki no Bairro" className="h-8 w-auto max-w-[140px] object-contain" />
                 </header>
 
-                <div className="flex-1 overflow-auto p-4 md:p-8">
+                <div className="flex-1 overflow-auto p-4 md:p-8 print:overflow-visible print:p-0">
                     <Outlet />
                 </div>
             </main>

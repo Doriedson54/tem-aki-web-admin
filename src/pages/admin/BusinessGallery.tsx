@@ -79,7 +79,7 @@ export function BusinessGallery() {
         }
     };
 
-    const remove = async (imageId: number) => {
+    const remove = async (imageId: number | string) => {
         setError("");
         try {
             const resp = await api.delete(`/business-images/${imageId}`);

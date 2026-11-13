@@ -4,6 +4,24 @@ import { requireEnv } from '../server/env.js';
 import { json, methodNotAllowed, notFound, readJson } from '../server/http.js';
 import { getBearerToken, requireAuth, requireAuthFromToken, requireRole } from '../server/auth.js';
 import { getSupabaseAdmin, getSupabaseAnon } from '../server/supabase.js';
+import {
+  aggregateEventMetrics,
+  aggregateReviewMetrics,
+  buildTimeline,
+  fortalezaDateKey,
+  generateShareToken,
+  hashShareToken,
+  isValidUuid,
+  normalizeSelectedMetrics,
+  previousPeriod,
+  resolveStatisticsPeriod,
+  type EventRow,
+  type GroupedEventMetrics,
+  type GroupedReviewMetrics,
+  type ResolvedPeriod,
+  type ReviewRow,
+  type ShareMetricKey,
+} from '../server/statistics.js';
 
 export const config = {
   api: {
@@ -1263,6 +1281,315 @@ function normalizeBusinessUpdatePayload(body: unknown): Record<string, unknown> 
   return payload;
 }
 
+// ---------------------------------------------------------------------------
+// Modulo de Estatisticas e Relatorios (Fases 2-4 e 7)
+// Helpers de leitura/agregacao. Toda a orquestracao permanece neste dispatcher.
+// ---------------------------------------------------------------------------
+
+const STATISTICS_MAX_ROWS = 50000;
+const STATISTICS_PAGE_SIZE = 1000;
+const STATISTICS_BUSINESS_LIMIT = 1000;
+const STATISTICS_SHARE_LIST_LIMIT = 200;
+const STATISTICS_SHARE_TOKEN_MIN_LENGTH = 20;
+
+type StatisticsBusinessLite = {
+  id: string;
+  name: string;
+  status: string | null;
+  logo_url: string | null;
+  category: string | null;
+};
+
+type StatisticsComparison = {
+  current: number;
+  previous: number | null;
+  absolute: number | null;
+  percentage: number | null;
+  hasComparison: boolean;
+};
+
+function buildStatisticsComparison(current: number, previous: number | null): StatisticsComparison {
+  const hasComparison = previous !== null && previous > 0;
+  const absolute = previous !== null ? current - previous : null;
+  const percentage = hasComparison && previous ? ((current - previous) / previous) * 100 : null;
+  return { current, previous: previous ?? null, absolute, percentage, hasComparison };
+}
+
+type FetchAllRowsResult<T> = { rows: T[]; truncated: boolean };
+
+/**
+ * Pagina consultas grandes em lotes para nao sobrecarregar a API do Supabase.
+ *
+ * Retorna `truncated: true` quando o volume de linhas atinge o teto
+ * (`maxRows`), sinalizando que existem registros nao lidos. Nesse caso os
+ * agregados sao PARCIAIS e a interface deve avisar o administrador — nunca
+ * apresentar o parcial como se fosse o total.
+ */
+async function fetchAllRows<T>(
+  buildPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+  maxRows: number = STATISTICS_MAX_ROWS,
+): Promise<FetchAllRowsResult<T>> {
+  const rows: T[] = [];
+  let from = 0;
+  while (rows.length < maxRows) {
+    const to = Math.min(from + STATISTICS_PAGE_SIZE - 1, maxRows - 1);
+    const { data, error } = await buildPage(from, to);
+    if (error) throw error;
+    const batch = Array.isArray(data) ? data : [];
+    rows.push(...batch);
+    if (batch.length < STATISTICS_PAGE_SIZE) return { rows, truncated: false };
+    from += STATISTICS_PAGE_SIZE;
+  }
+
+  // Atingiu o teto em uma pagina cheia: confirma se ha registros alem do limite.
+  const probe = await buildPage(maxRows, maxRows);
+  if (probe.error) throw probe.error;
+  const truncated = Array.isArray(probe.data) && probe.data.length > 0;
+  return { rows, truncated };
+}
+
+type StatisticsFilters = { fromIso: string | null; toIso: string | null; businessId?: string };
+
+function normalizeEventRow(row: Record<string, unknown>): EventRow {
+  return {
+    business_id: typeof row.business_id === 'string' ? row.business_id : '',
+    event_type: typeof row.event_type === 'string' ? row.event_type : '',
+    visitor_id: typeof row.visitor_id === 'string' && row.visitor_id ? row.visitor_id : null,
+    source: typeof row.source === 'string' ? row.source : null,
+    created_at: typeof row.created_at === 'string' ? row.created_at : '',
+  };
+}
+
+/**
+ * Le eventos do periodo. Tolera a ausencia da coluna `visitor_id` (migration
+ * ainda nao aplicada) repetindo a consulta sem ela — os totais continuam
+ * corretos e os visitantes unicos apenas ficam indisponiveis.
+ */
+async function fetchStatisticsEventRows(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  filters: StatisticsFilters,
+): Promise<FetchAllRowsResult<EventRow>> {
+  const make = (includeVisitor: boolean) => (from: number, to: number) => {
+    // Lista de colunas como LITERAL direto: o parser de tipos do Supabase
+    // resolve as colunas em tempo de compilacao. Variavel do tipo `string`
+    // faria o parser falhar (ParserError) e quebraria o contrato de
+    // `fetchAllRows` (data tipado como erro em vez do registro).
+    const base = includeVisitor
+      ? supabase.from('business_events').select('business_id, event_type, visitor_id, source, created_at')
+      : supabase.from('business_events').select('business_id, event_type, source, created_at');
+    let q = base.order('created_at', { ascending: true }).range(from, to);
+    if (filters.fromIso) q = q.gte('created_at', filters.fromIso);
+    if (filters.toIso) q = q.lte('created_at', filters.toIso);
+    if (filters.businessId) q = q.eq('business_id', filters.businessId);
+    return q;
+  };
+
+  try {
+    const result = await fetchAllRows<Record<string, unknown>>(make(true));
+    return { rows: result.rows.map(normalizeEventRow), truncated: result.truncated };
+  } catch (error) {
+    if (!isMissingColumnError(error, 'visitor_id')) throw error;
+    const result = await fetchAllRows<Record<string, unknown>>(make(false));
+    return {
+      rows: result.rows.map((row) => normalizeEventRow({ ...row, visitor_id: null })),
+      truncated: result.truncated,
+    };
+  }
+}
+
+/** Le apenas avaliacoes com status `approved`. */
+async function fetchStatisticsReviewRows(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  filters: StatisticsFilters,
+): Promise<FetchAllRowsResult<ReviewRow>> {
+  try {
+    const result = await fetchAllRows<Record<string, unknown>>((from, to) => {
+      let q = supabase
+        .from('reviews')
+        .select('business_id, rating, created_at')
+        .eq('status', 'approved')
+        .order('created_at', { ascending: true })
+        .range(from, to);
+      if (filters.fromIso) q = q.gte('created_at', filters.fromIso);
+      if (filters.toIso) q = q.lte('created_at', filters.toIso);
+      if (filters.businessId) q = q.eq('business_id', filters.businessId);
+      return q;
+    });
+
+    return {
+      rows: result.rows
+        .map((row) => ({
+          business_id: typeof row.business_id === 'string' ? row.business_id : '',
+          rating: typeof row.rating === 'number' ? row.rating : Number.NaN,
+          created_at: typeof row.created_at === 'string' ? row.created_at : '',
+        }))
+        .filter((row) => row.business_id.length > 0),
+      truncated: result.truncated,
+    };
+  } catch (error) {
+    const missingColumns = findMissingColumns(error, ['status']);
+    if (missingColumns.length > 0) {
+      const e = new Error(missingColumnsMessage(missingColumns)) as Error & { statusCode?: number };
+      e.statusCode = 500;
+      throw e;
+    }
+    throw error;
+  }
+}
+
+function normalizeBusinessLite(row: Record<string, unknown>): StatisticsBusinessLite {
+  const categoryRaw = row.category as { name?: unknown } | { name?: unknown }[] | null | undefined;
+  const categoryName = Array.isArray(categoryRaw) ? categoryRaw[0]?.name : categoryRaw?.name;
+  return {
+    id: typeof row.id === 'string' ? row.id : '',
+    name: typeof row.name === 'string' ? row.name : 'Estabelecimento',
+    status: typeof row.status === 'string' ? row.status : null,
+    logo_url: typeof row.logo_url === 'string' ? row.logo_url : null,
+    category: typeof categoryName === 'string' ? categoryName : null,
+  };
+}
+
+async function fetchStatisticsBusinesses(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+): Promise<StatisticsBusinessLite[]> {
+  const { data, error } = await supabase
+    .from('businesses')
+    .select('id, name, status, logo_url, category:categories(name)')
+    .order('name', { ascending: true })
+    .limit(STATISTICS_BUSINESS_LIMIT);
+
+  if (error) throw error;
+
+  return (data || [])
+    .map((row) => normalizeBusinessLite(row as Record<string, unknown>))
+    .filter((business) => business.id.length > 0);
+}
+
+async function fetchStatisticsBusinessById(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  id: string,
+): Promise<StatisticsBusinessLite | null> {
+  const { data, error } = await supabase
+    .from('businesses')
+    .select('id, name, status, logo_url, category:categories(name)')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+  return normalizeBusinessLite(data as Record<string, unknown>);
+}
+
+async function loadStatisticsMetrics(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  period: ResolvedPeriod,
+  businessId?: string,
+) {
+  const [eventsResult, reviewsResult] = await Promise.all([
+    fetchStatisticsEventRows(supabase, { fromIso: period.fromIso, toIso: period.toIso, businessId }),
+    fetchStatisticsReviewRows(supabase, { fromIso: period.fromIso, toIso: period.toIso, businessId }),
+  ]);
+
+  return {
+    events: eventsResult.rows,
+    reviews: reviewsResult.rows,
+    truncated: eventsResult.truncated || reviewsResult.truncated,
+    eventMetrics: aggregateEventMetrics(eventsResult.rows),
+    reviewMetrics: aggregateReviewMetrics(reviewsResult.rows),
+  };
+}
+
+const ALL_TIME_PERIOD: ResolvedPeriod = {
+  preset: 'all',
+  fromKey: null,
+  toKey: null,
+  fromIso: null,
+  toIso: null,
+  granularity: 'month',
+};
+
+function formatDateKeyLabel(dateKey: string): string {
+  const [year, month, day] = dateKey.split('-');
+  return `${day}/${month}/${year}`;
+}
+
+function formatPeriodLabel(period: ResolvedPeriod): string {
+  if (!period.fromKey || !period.toKey) return 'Todo o período';
+  if (period.fromKey === period.toKey) return formatDateKeyLabel(period.fromKey);
+  return `${formatDateKeyLabel(period.fromKey)} a ${formatDateKeyLabel(period.toKey)}`;
+}
+
+function serializePeriod(period: ResolvedPeriod) {
+  return {
+    preset: period.preset,
+    from: period.fromKey,
+    to: period.toKey,
+    fromIso: period.fromIso,
+    toIso: period.toIso,
+    granularity: period.granularity,
+    label: formatPeriodLabel(period),
+  };
+}
+
+function serializeEventMetrics(metrics: GroupedEventMetrics) {
+  return {
+    views: metrics.views,
+    whatsapp: metrics.whatsapp,
+    phone: metrics.phone,
+    shares: metrics.shares,
+    favorites: metrics.favorites,
+    mapClicks: metrics.mapClicks,
+    uniqueVisitors: metrics.uniqueVisitors,
+  };
+}
+
+function serializeReviewMetrics(metrics: GroupedReviewMetrics) {
+  return {
+    count: metrics.count,
+    average: metrics.average,
+    distribution: metrics.distribution,
+  };
+}
+
+function serializeSources(metrics: GroupedEventMetrics) {
+  return Array.from(metrics.bySource.entries())
+    .map(([source, count]) => ({ source, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
+function rankBusinessesBy(
+  byBusiness: GroupedEventMetrics['byBusiness'],
+  getValue: (record: { views: number; whatsapp: number; visitors: Set<string> }) => number,
+  nameById: Map<string, StatisticsBusinessLite>,
+  limit = 10,
+) {
+  return Array.from(byBusiness.entries())
+    .map(([id, record]) => ({
+      id,
+      name: nameById.get(id)?.name || 'Estabelecimento',
+      value: getValue(record),
+    }))
+    .filter((item) => item.value > 0)
+    .sort((a, b) => b.value - a.value)
+    .slice(0, limit);
+}
+
+function mapShareRecord(row: Record<string, unknown>) {
+  return {
+    id: typeof row.id === 'string' ? row.id : '',
+    business_id: typeof row.business_id === 'string' ? row.business_id : '',
+    created_by: typeof row.created_by === 'string' ? row.created_by : null,
+    period_start: typeof row.period_start === 'string' ? row.period_start : null,
+    period_end: typeof row.period_end === 'string' ? row.period_end : null,
+    period_preset: typeof row.period_preset === 'string' ? row.period_preset : null,
+    granularity: typeof row.granularity === 'string' ? row.granularity : null,
+    selected_metrics: normalizeSelectedMetrics(row.selected_metrics),
+    expires_at: typeof row.expires_at === 'string' ? row.expires_at : null,
+    revoked_at: typeof row.revoked_at === 'string' ? row.revoked_at : null,
+    created_at: typeof row.created_at === 'string' ? row.created_at : null,
+  };
+}
+
 export default async function handler(req: ApiRequest, res: ServerResponse) {
   const segments = getPathSegments(req);
   const [resource, a, b] = segments;
@@ -2231,10 +2558,390 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       return methodNotAllowed(res);
     }
 
+    if (resource === 'statistics') {
+      const user = await requireAuth(req);
+      requireRole(user, ['admin']);
+      const supabase = getSupabaseAdmin();
+
+      const resolution = resolveStatisticsPeriod(
+        getQuery(req, 'preset'),
+        getQuery(req, 'from'),
+        getQuery(req, 'to'),
+      );
+      if (!resolution.ok) return json(res, 400, { success: false, message: resolution.message });
+      const period = resolution.period;
+
+      if (a === 'overview' && req.method === 'GET') {
+        const prevPeriod = previousPeriod(period);
+        const [businesses, current, previous, allReviews] = await Promise.all([
+          fetchStatisticsBusinesses(supabase),
+          loadStatisticsMetrics(supabase, period),
+          prevPeriod ? loadStatisticsMetrics(supabase, prevPeriod) : Promise.resolve(null),
+          fetchStatisticsReviewRows(supabase, { fromIso: null, toIso: null }),
+        ]);
+
+        const accumulatedReviews = aggregateReviewMetrics(allReviews.rows);
+        const nameById = new Map(businesses.map((business) => [business.id, business]));
+        const limited = current.truncated || allReviews.truncated || Boolean(previous?.truncated);
+
+        let businessesWithViews = 0;
+        for (const record of current.eventMetrics.byBusiness.values()) {
+          if (record.views > 0) businessesWithViews += 1;
+        }
+
+        return json(res, 200, {
+          success: true,
+          data: {
+            period: serializePeriod(period),
+            limited,
+            periodMetrics: serializeEventMetrics(current.eventMetrics),
+            periodReviews: serializeReviewMetrics(current.reviewMetrics),
+            accumulated: {
+              reviews: serializeReviewMetrics(accumulatedReviews),
+              ratingDistribution: accumulatedReviews.distribution,
+            },
+            comparison: previous
+              ? {
+                views: buildStatisticsComparison(current.eventMetrics.views, previous.eventMetrics.views),
+                whatsapp: buildStatisticsComparison(current.eventMetrics.whatsapp, previous.eventMetrics.whatsapp),
+                uniqueVisitors: buildStatisticsComparison(current.eventMetrics.uniqueVisitors, previous.eventMetrics.uniqueVisitors),
+                approvedReviews: buildStatisticsComparison(current.reviewMetrics.count, previous.reviewMetrics.count),
+              }
+              : null,
+            businessesWithViews,
+            totalBusinesses: businesses.length,
+            sources: serializeSources(current.eventMetrics),
+            topViewed: rankBusinessesBy(current.eventMetrics.byBusiness, (record) => record.views, nameById, 5),
+            topWhatsapp: rankBusinessesBy(current.eventMetrics.byBusiness, (record) => record.whatsapp, nameById, 5),
+            timeline: buildTimeline(current.events, current.reviews, period.granularity, period.fromKey, period.toKey),
+            generatedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      if (a === 'businesses' && req.method === 'GET') {
+        const [businesses, current, allReviews] = await Promise.all([
+          fetchStatisticsBusinesses(supabase),
+          loadStatisticsMetrics(supabase, period),
+          fetchStatisticsReviewRows(supabase, { fromIso: null, toIso: null }),
+        ]);
+
+        const accumulatedReviews = aggregateReviewMetrics(allReviews.rows);
+        const limited = current.truncated || allReviews.truncated;
+
+        const items = businesses.map((business) => {
+          const eventRecord = current.eventMetrics.byBusiness.get(business.id);
+          const reviewRecord = accumulatedReviews.byBusiness.get(business.id);
+          return {
+            id: business.id,
+            name: business.name,
+            category: business.category,
+            status: business.status,
+            views: eventRecord?.views || 0,
+            uniqueVisitors: eventRecord?.visitors.size || 0,
+            whatsapp: eventRecord?.whatsapp || 0,
+            reviews: reviewRecord?.count || 0,
+            averageRating: reviewRecord?.average ?? null,
+          };
+        });
+
+        return json(res, 200, {
+          success: true,
+          data: {
+            period: serializePeriod(period),
+            limited,
+            businesses: items,
+            generatedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      if (a === 'business' && typeof b === 'string' && req.method === 'GET') {
+        if (!isValidUuid(b)) {
+          return json(res, 400, { success: false, message: 'Identificador de estabelecimento inválido.' });
+        }
+
+        const prevPeriod = previousPeriod(period);
+        const [business, current, accumulated, previous] = await Promise.all([
+          fetchStatisticsBusinessById(supabase, b),
+          loadStatisticsMetrics(supabase, period, b),
+          loadStatisticsMetrics(supabase, ALL_TIME_PERIOD, b),
+          prevPeriod ? loadStatisticsMetrics(supabase, prevPeriod, b) : Promise.resolve(null),
+        ]);
+
+        if (!business) {
+          return json(res, 404, { success: false, message: 'Estabelecimento não encontrado.' });
+        }
+
+        const timeline = buildTimeline(current.events, current.reviews, period.granularity, period.fromKey, period.toKey);
+        const limited = current.truncated || accumulated.truncated || Boolean(previous?.truncated);
+
+        if (segments[3] === 'timeline') {
+          return json(res, 200, {
+            success: true,
+            data: { period: serializePeriod(period), limited, timeline },
+          });
+        }
+
+        return json(res, 200, {
+          success: true,
+          data: {
+            business,
+            period: serializePeriod(period),
+            limited,
+            periodMetrics: {
+              ...serializeEventMetrics(current.eventMetrics),
+              reviews: serializeReviewMetrics(current.reviewMetrics),
+            },
+            accumulatedMetrics: {
+              ...serializeEventMetrics(accumulated.eventMetrics),
+              reviews: serializeReviewMetrics(accumulated.reviewMetrics),
+            },
+            comparison: previous
+              ? {
+                views: buildStatisticsComparison(current.eventMetrics.views, previous.eventMetrics.views),
+                whatsapp: buildStatisticsComparison(current.eventMetrics.whatsapp, previous.eventMetrics.whatsapp),
+                uniqueVisitors: buildStatisticsComparison(current.eventMetrics.uniqueVisitors, previous.eventMetrics.uniqueVisitors),
+                approvedReviews: buildStatisticsComparison(current.reviewMetrics.count, previous.reviewMetrics.count),
+              }
+              : null,
+            sources: serializeSources(current.eventMetrics),
+            ratingDistribution: accumulated.reviewMetrics.distribution,
+            periodRatingDistribution: current.reviewMetrics.distribution,
+            timeline,
+            generatedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      return methodNotAllowed(res);
+    }
+
+    if (resource === 'report-shares') {
+      const supabase = getSupabaseAdmin();
+
+      // Acesso publico: GET /api/report-shares/public/:token
+      if (a === 'public' && typeof b === 'string' && req.method === 'GET') {
+        const token = b.trim();
+        if (token.length < STATISTICS_SHARE_TOKEN_MIN_LENGTH) {
+          return json(res, 404, { success: false, message: 'Link inválido ou expirado.' });
+        }
+
+        const { data: share, error } = await supabase
+          .from('business_report_shares')
+          .select('*')
+          .eq('token_hash', hashShareToken(token))
+          .maybeSingle();
+
+        if (error) {
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+        if (!share) return json(res, 404, { success: false, message: 'Link inválido ou expirado.' });
+
+        const shareRow = share as Record<string, unknown>;
+        if (shareRow.revoked_at) return json(res, 410, { success: false, message: 'Este link foi revogado.' });
+        if (typeof shareRow.expires_at === 'string' && new Date(shareRow.expires_at).getTime() < Date.now()) {
+          return json(res, 410, { success: false, message: 'Este link expirou.' });
+        }
+
+        const businessId = typeof shareRow.business_id === 'string' ? shareRow.business_id : '';
+        const selected = normalizeSelectedMetrics(shareRow.selected_metrics);
+        const fromIso = typeof shareRow.period_start === 'string' ? shareRow.period_start : null;
+        const toIso = typeof shareRow.period_end === 'string' ? shareRow.period_end : null;
+        const granularityRaw = typeof shareRow.granularity === 'string' ? shareRow.granularity : null;
+        const granularity: ResolvedPeriod['granularity'] =
+          granularityRaw === 'day' || granularityRaw === 'week' || granularityRaw === 'month' ? granularityRaw : 'month';
+
+        const sharedPeriod: ResolvedPeriod = {
+          preset: typeof shareRow.period_preset === 'string' ? shareRow.period_preset : 'all',
+          fromIso,
+          toIso,
+          fromKey: fromIso ? fortalezaDateKey(fromIso) : null,
+          toKey: toIso ? fortalezaDateKey(toIso) : null,
+          granularity,
+        };
+
+        const needsComparison = selected.includes('comparison');
+        const prevPeriod = needsComparison ? previousPeriod(sharedPeriod) : null;
+
+        const [business, current, accumulated, previous] = await Promise.all([
+          fetchStatisticsBusinessById(supabase, businessId),
+          loadStatisticsMetrics(supabase, sharedPeriod, businessId),
+          loadStatisticsMetrics(supabase, ALL_TIME_PERIOD, businessId),
+          prevPeriod ? loadStatisticsMetrics(supabase, prevPeriod, businessId) : Promise.resolve(null),
+        ]);
+
+        if (!business) return json(res, 404, { success: false, message: 'Link inválido ou expirado.' });
+
+        const has = (key: ShareMetricKey) => selected.includes(key);
+        const reviewSource = has('distribution') || has('averageRating') || has('reviews') ? accumulated.reviewMetrics : current.reviewMetrics;
+
+        const metrics: Record<string, number> = {};
+        if (has('views')) metrics.views = current.eventMetrics.views;
+        if (has('uniqueVisitors')) metrics.uniqueVisitors = current.eventMetrics.uniqueVisitors;
+        if (has('whatsapp')) metrics.whatsapp = current.eventMetrics.whatsapp;
+
+        const reviews: Record<string, unknown> = {};
+        if (has('reviews')) reviews.count = accumulated.reviewMetrics.count;
+        if (has('averageRating')) reviews.average = accumulated.reviewMetrics.average;
+        if (has('distribution')) reviews.distribution = reviewSource.distribution;
+
+        const limited = current.truncated || accumulated.truncated || Boolean(previous?.truncated);
+
+        return json(res, 200, {
+          success: true,
+          data: {
+            business,
+            period: serializePeriod(sharedPeriod),
+            limited,
+            selectedMetrics: selected,
+            metrics,
+            reviews,
+            ...(has('timeline')
+              ? { timeline: buildTimeline(current.events, current.reviews, sharedPeriod.granularity, sharedPeriod.fromKey, sharedPeriod.toKey) }
+              : {}),
+            ...(has('comparison') && previous
+              ? {
+                comparison: {
+                  views: buildStatisticsComparison(current.eventMetrics.views, previous.eventMetrics.views),
+                  whatsapp: buildStatisticsComparison(current.eventMetrics.whatsapp, previous.eventMetrics.whatsapp),
+                  uniqueVisitors: buildStatisticsComparison(current.eventMetrics.uniqueVisitors, previous.eventMetrics.uniqueVisitors),
+                  approvedReviews: buildStatisticsComparison(current.reviewMetrics.count, previous.reviewMetrics.count),
+                },
+              }
+              : {}),
+            generatedAt: new Date().toISOString(),
+          },
+        });
+      }
+
+      // A partir daqui, somente administradores.
+      const user = await requireAuth(req);
+      requireRole(user, ['admin']);
+
+      if (req.method === 'GET') {
+        const businessId = getQuery(req, 'businessId');
+        let query = supabase
+          .from('business_report_shares')
+          .select('id, business_id, created_by, period_start, period_end, period_preset, granularity, selected_metrics, expires_at, revoked_at, created_at')
+          .order('created_at', { ascending: false })
+          .limit(STATISTICS_SHARE_LIST_LIMIT);
+
+        if (typeof businessId === 'string' && isValidUuid(businessId)) {
+          query = query.eq('business_id', businessId);
+        }
+
+        const { data, error } = await query;
+        if (error) {
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+
+        return json(res, 200, {
+          success: true,
+          data: (data || []).map((row) => mapShareRecord(row as Record<string, unknown>)),
+        });
+      }
+
+      if (req.method === 'POST') {
+        const body = await readJson(req);
+        const businessId = body?.business_id;
+        if (!isValidUuid(businessId)) {
+          return json(res, 400, { success: false, message: 'Estabelecimento inválido.' });
+        }
+
+        const resolution = resolveStatisticsPeriod(body?.preset, body?.from, body?.to);
+        if (!resolution.ok) return json(res, 400, { success: false, message: resolution.message });
+        const period = resolution.period;
+
+        const selectedMetrics = normalizeSelectedMetrics(body?.selected_metrics);
+
+        let expiresAt: string | null = null;
+        const daysRaw = body?.expires_in_days;
+        if (daysRaw !== null && daysRaw !== undefined && daysRaw !== '') {
+          const days = typeof daysRaw === 'number' ? daysRaw : Number.parseInt(String(daysRaw), 10);
+          if (!Number.isFinite(days) || days < 1 || days > 365) {
+            return json(res, 400, { success: false, message: 'Validade deve ser entre 1 e 365 dias (ou vazio para não expirar).' });
+          }
+          expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+        }
+
+        const { data: businessRow, error: businessError } = await supabase
+          .from('businesses')
+          .select('id')
+          .eq('id', businessId)
+          .maybeSingle();
+
+        if (businessError) {
+          const resp = supabaseErrorResponse(businessError);
+          return json(res, resp.status, resp.body);
+        }
+        if (!businessRow) return json(res, 404, { success: false, message: 'Estabelecimento não encontrado.' });
+
+        const token = generateShareToken();
+        const { data, error } = await supabase
+          .from('business_report_shares')
+          .insert([
+            {
+              business_id: businessId,
+              token_hash: hashShareToken(token),
+              created_by: user.id,
+              period_start: period.fromIso,
+              period_end: period.toIso,
+              period_preset: period.preset,
+              granularity: period.granularity,
+              selected_metrics: selectedMetrics,
+              expires_at: expiresAt,
+            },
+          ])
+          .select('id, business_id, created_by, period_start, period_end, period_preset, granularity, selected_metrics, expires_at, revoked_at, created_at')
+          .single();
+
+        if (error) {
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+
+        return json(res, 201, {
+          success: true,
+          data: {
+            ...mapShareRecord(data as Record<string, unknown>),
+            token,
+            path: `/relatorio-compartilhado/${token}`,
+          },
+        });
+      }
+
+      if (req.method === 'DELETE') {
+        if (typeof a !== 'string' || !isValidUuid(a)) {
+          return json(res, 400, { success: false, message: 'Link inválido.' });
+        }
+
+        const { data, error } = await supabase
+          .from('business_report_shares')
+          .update({ revoked_at: new Date().toISOString() })
+          .eq('id', a)
+          .is('revoked_at', null)
+          .select('id')
+          .maybeSingle();
+
+        if (error) {
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+        if (!data) return json(res, 404, { success: false, message: 'Link não encontrado ou já revogado.' });
+
+        return json(res, 200, { success: true, data: { id: (data as { id?: string }).id || a, revoked: true } });
+      }
+
+      return methodNotAllowed(res);
+    }
+
     if (resource === 'favorites') {
       const supabase = getSupabaseAdmin();
       const user = await requireAuth(req);
-      const attemptUserIdField = async (fn: (userIdField: 'user_id' | 'profile_id') => Promise<{ data: any; error: any }>) => {
+      const attemptUserIdField = async (fn: (userIdField: 'user_id' | 'profile_id') => PromiseLike<{ data: any; error: any }>) => {
         let { data, error } = await fn('user_id');
         if (error && isMissingColumnError(error, 'user_id')) {
           ({ data, error } = await fn('profile_id'));
@@ -2342,6 +3049,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         body?.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
           ? body.metadata
           : {};
+      const visitorId = isValidUuid(body?.visitor_id) ? String(body.visitor_id).trim() : null;
 
       if (!businessId || typeof businessId !== 'string') {
         return json(res, 400, { success: false, message: 'business_id é obrigatório' });
@@ -2354,19 +3062,38 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         });
       }
 
+      // Acessos administrativos nao sao contabilizados. Token invalido tambem
+      // impede o registro ate que a autenticacao seja regularizada.
+      const token = getBearerToken(req) || (typeof body?.token === 'string' ? body.token : null);
+      if (token) {
+        try {
+          const user = await requireAuthFromToken(token);
+          if (user.role === 'admin') {
+            return json(res, 200, { success: true, data: null, skipped: true, reason: 'admin_access' });
+          }
+        } catch {
+          return json(res, 200, { success: true, data: null, skipped: true, reason: 'invalid_token' });
+        }
+      }
+
       const supabase = getSupabaseAdmin();
-      const { data, error } = await supabase
-        .from('business_events')
-        .insert([
-          {
-            business_id: businessId,
-            event_type: eventType,
-            source: source || 'site',
-            metadata,
-          },
-        ])
-        .select('*')
-        .single();
+      const payload: Record<string, unknown> = {
+        business_id: businessId,
+        event_type: eventType,
+        source: source || 'site',
+        metadata,
+      };
+      if (visitorId) payload.visitor_id = visitorId;
+
+      let insertRes = await supabase.from('business_events').insert([payload]).select('*').single();
+
+      if (insertRes.error && isMissingColumnError(insertRes.error, 'visitor_id')) {
+        const withoutVisitor: Record<string, unknown> = { ...payload };
+        delete withoutVisitor.visitor_id;
+        insertRes = await supabase.from('business_events').insert([withoutVisitor]).select('*').single();
+      }
+
+      const { data, error } = insertRes;
 
       if (error) {
         console.error('[business-events] POST failed', {

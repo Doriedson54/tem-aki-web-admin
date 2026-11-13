@@ -8,7 +8,7 @@ import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { ExternalLink, Pencil, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
 import { MapComponent } from "../../components/MapComponent";
-import { NOVA_TERRA_CENTER, NOVA_TERRA_DEFAULT_ZOOM } from "../../config/geo";
+import { NOVA_TERRA_DEFAULT_ZOOM } from "../../config/geo";
 
 type GeocodeBatchEntry = {
     id: string;

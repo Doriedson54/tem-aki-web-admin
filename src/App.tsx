@@ -18,7 +18,9 @@ import { BusinessGallery } from "./pages/admin/BusinessGallery";
 import { CategoryList } from "./pages/admin/CategoryList";
 import { SubcategoryList } from "./pages/admin/SubcategoryList";
 import { ReviewList } from "./pages/admin/ReviewList";
+import { Statistics } from "./pages/admin/Statistics";
 import { BusinessForm } from "./pages/admin/BusinessForm";
+import { SharedReport } from "./pages/SharedReport";
 import { MyFavorites } from "./pages/MyFavorites";
 import { Profile } from "./pages/Profile";
 import { Geolocation } from "./pages/Geolocation";
@@ -742,6 +744,8 @@ Ao utilizar o sistema, você concorda em fornecer dados verdadeiros e respeitar 
         <Route path="terms-of-use" element={<StaticTextPage title="Termos de Uso" content={termsOfUse} />} />
       </Route>
 
+      <Route path="relatorio-compartilhado/:token" element={<SharedReport />} />
+
       <Route path="app" element={<UserAppLayout />}>
         <Route index element={<AppHome />} />
         <Route path="categorias" element={<Navigate to="/app#categorias" replace />} />
@@ -758,6 +762,7 @@ Ao utilizar o sistema, você concorda em fornecer dados verdadeiros e respeitar 
 
       <Route path="admin" element={<PrivateRoute><AdminLayout /></PrivateRoute>}>
         <Route index element={<Dashboard />} />
+        <Route path="statistics" element={<Statistics />} />
         <Route path="businesses" element={<BusinessList />} />
         <Route path="businesses/new" element={<BusinessForm />} />
         <Route path="businesses/edit/:id" element={<BusinessForm />} />

@@ -89,6 +89,19 @@ export function Geolocation() {
         });
     };
 
+    const registerWhatsAppClick = (businessId: string, surface: "map_popup" | "map_list") => {
+        void trackBusinessEvent({
+            business_id: businessId,
+            event_type: "whatsapp_click",
+            source: eventSource,
+            metadata: {
+                action: "whatsapp_click",
+                surface,
+                path: location.pathname,
+            },
+        });
+    };
+
     useEffect(() => {
         if (didTrackOpenRef.current) return;
         if (!businessesWithCoords.length) return;
@@ -151,6 +164,7 @@ export function Geolocation() {
                                     href={buildWhatsAppLink(b.whatsapp || b.phone, `Olá, vi seu negócio no Tem Aki no Bairro!`) || undefined}
                                     target="_blank"
                                     rel="noopener noreferrer"
+                                    onClick={() => registerWhatsAppClick(b.id, "map_popup")}
                                     className="inline-flex items-center justify-center gap-1 rounded-radius-lg border border-border-subtle px-space-3 py-space-2 text-text-xs font-semibold text-status-success"
                                 >
                                     <MessageCircle className="h-3.5 w-3.5" />
@@ -334,6 +348,7 @@ export function Geolocation() {
                                                             href={whatsappLink}
                                                             target="_blank"
                                                             rel="noopener noreferrer"
+                                                            onClick={() => registerWhatsAppClick(business.id, "map_list")}
                                                             className="inline-flex items-center justify-center gap-1 rounded-radius-lg border border-border-subtle px-space-4 py-space-2 text-text-xs font-semibold text-status-success"
                                                         >
                                                             <MessageCircle className="h-3.5 w-3.5" />
@@ -354,7 +369,7 @@ export function Geolocation() {
                                                             }
                                                         >
                                                             <Navigation className="h-3.5 w-3.5" />
-                                                        Como chegar
+                                                            Como chegar
                                                         </a>
                                                     )}
                                                 </div>

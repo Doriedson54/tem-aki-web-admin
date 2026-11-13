@@ -24,6 +24,7 @@ type PopupTarget =
 function emitBounds(map: mapboxgl.Map, onBoundsChange?: (bounds: MapViewportBounds) => void) {
     if (!onBoundsChange) return;
     const bounds = map.getBounds();
+    if (!bounds) return;
     onBoundsChange({
         north: bounds.getNorth(),
         south: bounds.getSouth(),
