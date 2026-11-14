@@ -22,6 +22,7 @@ import {
   type ReviewRow,
   type ShareMetricKey,
 } from '../server/statistics.js';
+import { rankBusinessesBySearch, foldForSearch, SEARCH_CANDIDATE_LIMIT } from '../server/search.js';
 
 export const config = {
   api: {
@@ -2146,45 +2147,43 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       }
 
       if (!a && req.method === 'GET') {
-        const search = getQuery(req, 'search');
+        const search = (getQuery(req, 'search') || '').trim();
+        const hasSearchParam = search.length > 0;
+        // Pesquisa exige no mínimo 2 caracteres após a normalização (acentos/pontuação/espaços).
+        const hasSearch = foldForSearch(search).length >= 2;
+        if (hasSearchParam && !hasSearch) return json(res, 200, { success: true, data: [] });
         const category = getQuery(req, 'category');
+        const subcategory = getQuery(req, 'subcategory');
         const neighborhood = getQuery(req, 'neighborhood');
         const limitRaw = getQuery(req, 'limit');
         const limit = limitRaw ? Number.parseInt(limitRaw, 10) : null;
 
-        const buildQuery = (includeMainProduct: boolean) => {
+        const buildQuery = () => {
           let q = supabase
             .from('businesses')
             .select('*, category:categories(id,name), subcategory:subcategories(id,name)')
             .order('created_at', { ascending: false });
           if (!isAdmin) q = q.eq('status', 'active');
           if (category) q = q.eq('category_id', category);
-          if (getQuery(req, 'subcategory')) q = q.eq('subcategory_id', getQuery(req, 'subcategory'));
+          if (subcategory) q = q.eq('subcategory_id', subcategory);
           if (neighborhood) q = q.ilike('neighborhood', `%${neighborhood}%`);
-          if (search) {
-            const pattern = `%${search}%`;
-            q = q.or(
-              [
-                `name.ilike.${pattern}`,
-                ...(includeMainProduct ? [`main_product.ilike.${pattern}`] : []),
-                `description.ilike.${pattern}`,
-                `neighborhood.ilike.${pattern}`,
-                `address.ilike.${pattern}`,
-              ].join(',')
-            );
-          }
-          if (Number.isFinite(limit) && (limit as number) > 0) q = q.limit(limit as number);
+          // Em buscas, o filtro textual e o ranking sao aplicados em memoria (tolerante a erros).
+          if (hasSearch) q = q.limit(SEARCH_CANDIDATE_LIMIT);
+          else if (Number.isFinite(limit) && (limit as number) > 0) q = q.limit(limit as number);
           return q;
         };
 
-        let { data, error } = await buildQuery(true);
-        if (error && search && isMissingColumnError(error, 'main_product')) {
-          ({ data, error } = await buildQuery(false));
-        }
+        const { data, error } = await buildQuery();
 
         if (error) return json(res, 500, { success: false, message: error.message });
         const list = Array.isArray(data) ? data : [];
-        const sorted = !isAdmin ? await attachBusinessReviewMetricsAndSort(supabase, list) : list;
+        let sorted: Array<Record<string, unknown>> = !isAdmin
+          ? await attachBusinessReviewMetricsAndSort(supabase, list)
+          : (list as Array<Record<string, unknown>>);
+        if (hasSearch) {
+          sorted = rankBusinessesBySearch(sorted, search);
+          if (Number.isFinite(limit) && (limit as number) > 0) sorted = sorted.slice(0, limit as number);
+        }
         return json(res, 200, { success: true, data: sorted });
       }
 
@@ -2290,36 +2289,24 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
       if (a === 'search' && req.method === 'GET') {
         const query = (getQuery(req, 'q') || '').trim();
-        if (!query) return json(res, 200, { success: true, data: [] });
+        // Pesquisa exige no mínimo 2 caracteres após a normalização (acentos/pontuação/espaços).
+        if (foldForSearch(query).length < 2) return json(res, 200, { success: true, data: [] });
 
-        const pattern = `%${query}%`;
-        const attempt = async (includeMainProduct: boolean) =>
-          ((): any => {
-            let q = supabase
-              .from('businesses')
-              .select('*, category:categories(id,name)')
-              .or(
-                [
-                  `name.ilike.${pattern}`,
-                  ...(includeMainProduct ? [`main_product.ilike.${pattern}`] : []),
-                  `description.ilike.${pattern}`,
-                  `neighborhood.ilike.${pattern}`,
-                  `address.ilike.${pattern}`,
-                ].join(',')
-              );
-            if (!isAdmin) q = q.eq('status', 'active');
-            return q;
-          })();
+        let q = supabase
+          .from('businesses')
+          .select('*, category:categories(id,name), subcategory:subcategories(id,name)')
+          .order('created_at', { ascending: false })
+          .limit(SEARCH_CANDIDATE_LIMIT);
+        if (!isAdmin) q = q.eq('status', 'active');
 
-        let { data, error } = await attempt(true);
-        if (error && isMissingColumnError(error, 'main_product')) {
-          ({ data, error } = await attempt(false));
-        }
+        const { data, error } = await q;
 
         if (error) return json(res, 500, { success: false, message: error.message });
         const list = Array.isArray(data) ? data : [];
-        const sorted = !isAdmin ? await attachBusinessReviewMetricsAndSort(supabase, list) : list;
-        return json(res, 200, { success: true, data: sorted });
+        const withMetrics: Array<Record<string, unknown>> = !isAdmin
+          ? await attachBusinessReviewMetricsAndSort(supabase, list)
+          : (list as Array<Record<string, unknown>>);
+        return json(res, 200, { success: true, data: rankBusinessesBySearch(withMetrics, query) });
       }
 
       if (a && req.method === 'GET') {

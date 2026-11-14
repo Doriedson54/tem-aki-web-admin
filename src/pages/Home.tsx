@@ -190,6 +190,11 @@ export function Home() {
 
     const handleSearch = () => {
         setIsSearchFocused(false);
+        const normalizedSearch = searchTerm.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+        if (normalizedSearch.length > 0 && normalizedSearch.length < 2) {
+            window.alert("Digite pelo menos 2 caracteres para pesquisar");
+            return;
+        }
         const isLeadCaptured = localStorage.getItem("temaki_lead_captured");
         if (!isLeadCaptured) {
             setIsLeadModalOpen(true);

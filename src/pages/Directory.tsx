@@ -168,6 +168,11 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
   }, [searchParams]);
 
   const handleSearch = () => {
+    const normalizedSearch = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+    if (normalizedSearch.length > 0 && normalizedSearch.length < 2) {
+      window.alert("Digite pelo menos 2 caracteres para pesquisar");
+      return;
+    }
     const params: Record<string, string> = {};
     if (name.trim()) params.search = name.trim();
     if (selectedCategory) params.category = selectedCategory;

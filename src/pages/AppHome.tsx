@@ -154,6 +154,11 @@ export function AppHome() {
   }, [allSubcategories]);
 
   const handleSearch = () => {
+    const normalizedSearch = searchTerm.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+    if (normalizedSearch.length > 0 && normalizedSearch.length < 2) {
+      window.alert("Digite pelo menos 2 caracteres para pesquisar");
+      return;
+    }
     const params = new URLSearchParams();
     if (searchTerm.trim()) params.set("search", searchTerm.trim());
     navigate(`/app/lista${params.toString() ? `?${params.toString()}` : ""}`);
