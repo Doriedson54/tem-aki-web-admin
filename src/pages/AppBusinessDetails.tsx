@@ -251,25 +251,31 @@ export function AppBusinessDetails() {
   const handleShare = useCallback(async () => {
     const url = typeof window !== "undefined" ? window.location.href : "";
     const title = business?.name || "Tem Aki no Bairro";
-    try {
-      const nav = typeof navigator !== "undefined" ? navigator : undefined;
-      if (nav?.share) {
+    const nav = typeof navigator !== "undefined" ? navigator : undefined;
+
+    if (nav?.share) {
+      try {
         await nav.share({ title, url });
         registerEvent("share", { method: "web_share" });
         return;
+      } catch (error) {
+        // Cancelamento do usuário não é falha: encerra sem mensagem.
+        if ((error as { name?: string })?.name === "AbortError") return;
       }
+    }
 
-      if (nav?.clipboard?.writeText) {
+    if (nav?.clipboard?.writeText) {
+      try {
         await nav.clipboard.writeText(url);
         registerEvent("share", { method: "clipboard" });
         alert("Link copiado!");
         return;
+      } catch {
       }
-
-      registerEvent("share", { method: "fallback_alert" });
-      alert(url);
-    } catch {
     }
+
+    registerEvent("share", { method: "fallback_alert" });
+    alert(url);
   }, [business?.name, registerEvent]);
 
   const handleGalleryScroll = useCallback((container: HTMLDivElement | null) => {
@@ -377,7 +383,7 @@ export function AppBusinessDetails() {
   }
 
   return (
-    <div className="min-h-screen bg-[#F7F7F5] pb-28 md:pb-space-16">
+    <div className="min-h-screen bg-[#F7F7F5] pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-space-16">
       <section className="container mx-auto px-space-4 py-space-4">
         <div className="flex items-center justify-between gap-space-3">
           <Link to="/app/lista" className="inline-flex items-center gap-space-2 rounded-full bg-white px-space-4 py-space-3 text-text-secondary shadow-sm transition-colors hover:text-action-primary font-medium">
@@ -388,7 +394,7 @@ export function AppBusinessDetails() {
             <button
               type="button"
               onClick={handleToggleFavorite}
-              className={`h-10 w-10 rounded-full border inline-flex items-center justify-center transition-colors ${isFavorite ? "border-status-error bg-status-error/10 text-status-error" : "border-border-subtle bg-white text-text-secondary shadow-sm"
+              className={`h-11 w-11 rounded-full border inline-flex items-center justify-center transition-colors ${isFavorite ? "border-status-error bg-status-error/10 text-status-error" : "border-border-subtle bg-white text-text-secondary shadow-sm"
                 }`}
               aria-label={isFavorite ? "Desfavoritar" : "Favoritar"}
             >
@@ -397,7 +403,7 @@ export function AppBusinessDetails() {
             <button
               type="button"
               onClick={handleShare}
-              className="h-10 w-10 rounded-full border border-border-subtle bg-white text-text-secondary inline-flex items-center justify-center shadow-sm"
+              className="h-11 w-11 rounded-full border border-border-subtle bg-white text-text-secondary inline-flex items-center justify-center shadow-sm"
               aria-label="Compartilhar"
             >
               <Share2 className="h-5 w-5" />
@@ -747,7 +753,10 @@ export function AppBusinessDetails() {
 
       {isViewerOpen && imageUrls.length > 0 && (
         <div className="fixed inset-0 z-[70] bg-black/95 flex flex-col" role="dialog" aria-modal="true">
-          <div className="flex items-center justify-between gap-space-3 px-space-4 py-space-3 border-b border-white/10 text-white">
+          <div
+            className="flex items-center justify-between gap-space-3 px-space-4 py-space-3 border-b border-white/10 text-white"
+            style={{ paddingTop: "calc(0.75rem + env(safe-area-inset-top, 0px))" }}
+          >
             <div className="text-text-sm font-semibold">
               {activeImageIndex + 1} / {imageUrls.length}
             </div>
@@ -755,7 +764,7 @@ export function AppBusinessDetails() {
               <button
                 type="button"
                 onClick={handleShare}
-                className="h-10 w-10 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center"
+                className="h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center"
                 aria-label="Compartilhar imagem"
               >
                 <Share2 className="h-5 w-5" />
@@ -763,7 +772,7 @@ export function AppBusinessDetails() {
               <button
                 type="button"
                 onClick={closeViewer}
-                className="h-10 w-10 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center"
+                className="h-11 w-11 rounded-full bg-white/10 hover:bg-white/20 inline-flex items-center justify-center"
                 aria-label="Fechar galeria"
               >
                 <X className="h-5 w-5" />
@@ -814,7 +823,10 @@ export function AppBusinessDetails() {
           </div>
 
           {imageUrls.length > 1 && (
-            <div className="px-space-4 py-space-4 border-t border-white/10">
+            <div
+              className="px-space-4 py-space-4 border-t border-white/10"
+              style={{ paddingBottom: "calc(1rem + env(safe-area-inset-bottom, 0px))" }}
+            >
               <div className="mb-space-4 text-center text-white/70 text-text-sm">
                 Deslize para o lado para ver mais fotos
               </div>
@@ -837,7 +849,10 @@ export function AppBusinessDetails() {
         </div>
       )}
 
-      <div className="fixed bottom-0 left-0 right-0 z-[60] border-t border-border-subtle bg-surface-card/95 backdrop-blur md:hidden">
+      <div
+        className="fixed bottom-0 left-0 right-0 z-[60] border-t border-border-subtle bg-surface-card/95 backdrop-blur md:hidden"
+        style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+      >
         <div className="container mx-auto px-space-4 py-space-3 grid grid-cols-2 gap-space-3">
           {business.phone ? (
             <a

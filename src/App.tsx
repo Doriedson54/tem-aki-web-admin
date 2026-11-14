@@ -480,7 +480,10 @@ function UserAppLayout() {
 
   return (
     <div className="min-h-[100dvh] bg-surface-page">
-      <header className="fixed inset-x-0 top-0 z-[60] border-b border-border-default bg-white shadow-sm">
+      <header
+        className="fixed inset-x-0 top-0 z-[60] border-b border-border-default bg-white shadow-sm"
+        style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
+      >
         <div className="container mx-auto flex h-16 items-center justify-between px-space-4">
           <Link to="/app" className="flex min-w-0 items-center gap-space-3">
             <img src={logo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
@@ -495,12 +498,20 @@ function UserAppLayout() {
           </button>
         </div>
       </header>
-      <main className={`pt-16 ${hideBottomNav ? "" : "pb-24"}`}>
+      <main
+        style={{
+          paddingTop: "calc(4rem + env(safe-area-inset-top, 0px))",
+          paddingBottom: hideBottomNav ? undefined : "calc(6rem + env(safe-area-inset-bottom, 0px))",
+        }}
+      >
         <Outlet />
       </main>
 
       {!hideBottomNav && (
-        <nav className="fixed inset-x-0 bottom-0 z-[55] border-t border-[#EADCCB] bg-white shadow-[0_-10px_30px_rgba(15,23,42,0.08)]">
+        <nav
+          className="fixed inset-x-0 bottom-0 z-[55] border-t border-[#EADCCB] bg-white shadow-[0_-10px_30px_rgba(15,23,42,0.08)]"
+          style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
+        >
           <div className="container mx-auto grid h-[78px] grid-cols-5 px-space-2">
             {bottomNavLinks.map((item) => {
               const Icon = item.icon;
@@ -548,7 +559,7 @@ function UserAppLayout() {
               <button
                 type="button"
                 onClick={() => setMenuOpen(false)}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-radius-full text-text-muted"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-radius-full text-text-muted"
                 aria-label="Fechar menu"
               >
                 <X className="h-5 w-5" />
