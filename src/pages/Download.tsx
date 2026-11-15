@@ -700,6 +700,22 @@ export function Download() {
                     })}
                 </div>
             </section>
+
+            {/* SEÇÃO F — Documentos legais */}
+            <section className="rounded-radius-2xl border border-border-subtle bg-surface-subtle p-space-6 md:p-space-8">
+                <h2 className="text-text-xl font-bold text-text-primary">Documentos e condições</h2>
+                <p className="mt-space-2 text-text-sm text-text-secondary">
+                    Consulte os documentos que regem o uso da plataforma e o cadastro de estabelecimentos.
+                </p>
+                <div className="mt-space-4 flex flex-wrap gap-x-space-6 gap-y-space-2">
+                    <Link to="/terms-of-use" className="text-text-sm font-semibold text-action-primary underline-offset-2 hover:underline">
+                        Termos de Serviço
+                    </Link>
+                    <Link to="/politica-de-privacidade" className="text-text-sm font-semibold text-action-primary underline-offset-2 hover:underline">
+                        Política de Privacidade
+                    </Link>
+                </div>
+            </section>
         </div>
     );
 }

@@ -73,6 +73,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewFeedback, setReviewFeedback] = useState("");
   const [reviewError, setReviewError] = useState("");
+  const [authorPublic, setAuthorPublic] = useState(false);
   const trackedViewRef = useRef<string | null>(null);
 
   const { user } = useAuth();
@@ -187,9 +188,9 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
       if (axios.isAxiosError(e)) {
         const status = e.response?.status;
         const msg = (e.response?.data as { message?: string } | undefined)?.message;
-        console.error("Falha ao atualizar favorito", { status, message: msg, data: e.response?.data });
+        console.error("Falha ao atualizar favorito", { status, message: msg });
       } else {
-        console.error("Falha ao atualizar favorito", e);
+        console.error("Falha ao atualizar favorito", e instanceof Error ? e.message : String(e));
       }
       if (axios.isAxiosError(e) && e.response?.status === 401) {
         navigate("/login", { state: { from: location } });
@@ -238,6 +239,10 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
       setReviewError("Selecione uma nota de 1 a 5 estrelas.");
       return;
     }
+    if (!authorPublic) {
+      setReviewError("Confirme o aviso de que seu nome ou apelido poderá ser exibido publicamente.");
+      return;
+    }
 
     setSubmittingReview(true);
     try {
@@ -246,24 +251,26 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
         rating,
         author_name: trimmedAuthorName,
         content: trimmedComment,
+        author_public: authorPublic,
       });
       if (response.data?.success) {
         setAuthorName("");
         setComment("");
         setRating(0);
+        setAuthorPublic(false);
         setReviewFeedback("Obrigado! Sua avaliação foi enviada e será analisada antes da publicação.");
       } else {
-        console.error("Erro ao enviar avaliação", response.data);
+        console.error("Erro ao enviar avaliação", response.data?.message || "Erro ao enviar avaliação");
         setReviewError(response.data?.message || "Erro ao enviar avaliação. Tente novamente.");
       }
     } catch (e: unknown) {
       if (axios.isAxiosError(e)) {
         const status = e.response?.status;
         const msg = (e.response?.data as { message?: string } | undefined)?.message;
-        console.error("Erro ao enviar avaliação", { status, message: msg, data: e.response?.data });
+        console.error("Erro ao enviar avaliação", { status, message: msg });
         setReviewError(msg || "Erro ao enviar avaliação. Tente novamente.");
       } else {
-        console.error("Erro ao enviar avaliação", e);
+        console.error("Erro ao enviar avaliação", e instanceof Error ? e.message : String(e));
         setReviewError("Erro ao enviar avaliação. Tente novamente.");
       }
     } finally {
@@ -594,6 +601,20 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                     <div className="mt-space-2 text-text-xs text-text-muted">{comment.length}/500 caracteres</div>
                   </div>
 
+                  <label htmlFor="review-author-public" className="flex items-start gap-space-2 cursor-pointer">
+                    <input
+                      id="review-author-public"
+                      type="checkbox"
+                      checked={authorPublic}
+                      onChange={(e) => setAuthorPublic(e.target.checked)}
+                      disabled={submittingReview}
+                      className="mt-space-1 h-4 w-4 shrink-0 rounded border-border-default text-action-primary focus:ring-action-primary/30"
+                    />
+                    <span className="text-text-xs text-text-secondary">
+                      Entendi que meu nome ou apelido informado poderá ser exibido publicamente junto à avaliação.
+                    </span>
+                  </label>
+
                   {reviewError && (
                     <div className="rounded-radius-xl border border-status-error/20 bg-status-error/10 px-space-4 py-space-3 text-text-sm text-status-error">
                       {reviewError}
@@ -608,7 +629,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
 
                   <Button
                     type="submit"
-                    disabled={submittingReview || rating < 1 || !authorName.trim()}
+                    disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}
                     className="rounded-radius-xl px-space-8 py-space-3 shadow-lg"
                   >
                     {submittingReview ? "Enviando..." : "Enviar Avaliação"}

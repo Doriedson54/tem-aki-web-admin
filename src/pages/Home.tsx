@@ -119,7 +119,7 @@ export function Home() {
                 }
 
             } catch (error) {
-                console.error("Erro ao buscar dados:", error);
+                console.error("Erro ao buscar dados:", error instanceof Error ? error.message : String(error));
             } finally {
                 setLoading(false);
             }

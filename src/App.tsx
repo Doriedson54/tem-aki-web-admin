@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter as Router, Routes, Route, useLocation, Outlet, Link, Navigate, useNavigate } from "react-router-dom";
-import { ArrowLeft, CalendarDays, ChevronDown, CircleCheckBig, Copyright, Grid2x2, Heart, Home as HomeIcon, Info, LocateFixed, MapPinned, Menu, Rocket, ShieldCheck, Smartphone, Tag, UserRound, X } from "lucide-react";
+import { ArrowLeft, CalendarDays, ChevronDown, CircleCheckBig, Copyright, Grid2x2, Heart, Home as HomeIcon, Info, LocateFixed, Mail, MapPinned, Menu, MessageCircle, Rocket, ShieldCheck, Smartphone, Tag, UserRound, X } from "lucide-react";
 import { MainLayout } from "./layouts/MainLayout";
 import { Home } from "./pages/Home";
 import { Directory } from "./pages/Directory";
@@ -31,6 +31,56 @@ import { PrivateRoute } from "./components/PrivateRoute";
 import { Card } from "./components/ui/Card";
 import logo from "./assets/logo-transparent.png";
 import { appMeta } from "./config/appMeta";
+import { LegalDocumentBody } from "./components/LegalDocument";
+import { privacyPolicyDocument, termsOfServiceDocument, type LegalDocument } from "./content/legalDocuments";
+import { buildWhatsAppLink } from "./lib/businessLocation";
+
+const PRIVACY_EMAIL_SUBJECT = encodeURIComponent("Solicitação LGPD - Titular de dados");
+
+function PrivacyRequestSection() {
+  const whatsappLink = buildWhatsAppLink(
+    appMeta.developer.phoneHref,
+    "Olá! Gostaria de exercer meus direitos como titular de dados (LGPD) no Tem Aki no Bairro.",
+  );
+
+  return (
+    <div className="space-y-space-3 border-t border-border-subtle pt-space-4">
+      <div className="text-text-lg font-bold text-text-primary">Privacidade e LGPD</div>
+      <p className="text-text-sm text-text-secondary">
+        Este é o canal para exercer seus direitos como titular de dados pessoais (confirmação de tratamento, acesso,
+        correção, anonimização, eliminação e informação sobre compartilhamento) e para dúvidas sobre a{" "}
+        <Link to="/politica-de-privacidade" className="text-action-primary hover:underline font-semibold">
+          Política de Privacidade
+        </Link>
+        .
+      </p>
+      <p className="text-text-sm text-text-secondary">
+        Ao enviar sua solicitação, informe nome completo, um canal para resposta, a descrição objetiva do pedido e, se
+        aplicável, o estabelecimento ou a conta relacionada. Responderemos nos prazos previstos na LGPD.
+      </p>
+      <div className="flex flex-wrap gap-space-3">
+        <a
+          className="inline-flex items-center gap-space-2 rounded-radius-xl border border-border-subtle px-space-3 py-space-2 text-text-sm font-semibold text-action-primary hover:underline"
+          href={`mailto:${appMeta.developer.email}?subject=${PRIVACY_EMAIL_SUBJECT}`}
+        >
+          <Mail className="h-4 w-4" />
+          Solicitar por e-mail
+        </a>
+        {whatsappLink && (
+          <a
+            className="inline-flex items-center gap-space-2 rounded-radius-xl border border-border-subtle px-space-3 py-space-2 text-text-sm font-semibold text-action-primary hover:underline"
+            href={whatsappLink}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <MessageCircle className="h-4 w-4" />
+            Falar no WhatsApp
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function ScrollToTop() {
   const location = useLocation();
@@ -78,12 +128,12 @@ function OfflineNotice() {
   );
 }
 
-function StaticTextPage({ title, content }: { title: string; content: string }) {
+function StaticTextPage({ document }: { document: LegalDocument }) {
   return (
     <div className="container mx-auto px-space-4 py-space-12">
-      <h1 className="text-text-3xl font-bold text-text-primary mb-space-6">{title}</h1>
+      <h1 className="text-text-3xl font-bold text-text-primary mb-space-6">{document.title}</h1>
       <Card className="border-border-subtle">
-        <div className="whitespace-pre-wrap text-text-secondary leading-relaxed">{content}</div>
+        <LegalDocumentBody document={document} />
       </Card>
     </div>
   );
@@ -108,6 +158,7 @@ function DeveloperContactsPage() {
               {appMeta.developer.phoneLabel}
             </a>
           </div>
+          <PrivacyRequestSection />
         </div>
       </Card>
     </div>
@@ -158,11 +209,11 @@ function AppInstitutionalShell({
   );
 }
 
-function AppStaticTextPage({ title, content }: { title: string; content: string }) {
+function AppStaticTextPage({ document }: { document: LegalDocument }) {
   return (
-    <AppInstitutionalShell title={title}>
+    <AppInstitutionalShell title={document.title}>
       <Card className="border-border-subtle bg-white">
-        <div className="whitespace-pre-wrap text-text-sm leading-relaxed text-text-secondary md:text-text-base">{content}</div>
+        <LegalDocumentBody document={document} />
       </Card>
     </AppInstitutionalShell>
   );
@@ -186,6 +237,7 @@ function AppDeveloperContactsPage() {
               {appMeta.developer.phoneLabel}
             </a>
           </div>
+          <PrivacyRequestSection />
         </div>
       </Card>
     </AppInstitutionalShell>
@@ -445,7 +497,7 @@ function UserAppLayout() {
   const institutionalLinks = [
     { label: "Sobre o Aplicativo", to: "/app/sobre" },
     { label: "Política de Privacidade", to: "/app/politica-de-privacidade" },
-    { label: "Termos de Uso", to: "/app/termos-de-uso" },
+    { label: "Termos de Serviço", to: "/app/termos-de-uso" },
     { label: "Contatos do Desenvolvedor", to: "/app/contato-desenvolvedor" },
   ];
 
@@ -651,90 +703,6 @@ function UserAppLayout() {
 }
 
 function AppRoutes() {
-  const updatedAt = new Date().toLocaleDateString("pt-BR");
-
-  const privacyPolicy = `POLÍTICA DE PRIVACIDADE
-Tem Aki no Bairro
-
-Última atualização: ${updatedAt}
-
-1. Introdução
-
-O Tem Aki no Bairro valoriza a privacidade dos usuários e trata os dados pessoais com responsabilidade, transparência e respeito à legislação aplicável, incluindo a Lei Geral de Proteção de Dados Pessoais (LGPD - Lei nº 13.709/2018).
-
-Esta Política de Privacidade explica como os dados são coletados, utilizados, armazenados e protegidos ao utilizar a plataforma Tem Aki no Bairro, incluindo o site, o aplicativo instalado como PWA e áreas de cadastro e autenticação.
-
-2. Dados coletados
-
-Podemos coletar e tratar os seguintes dados, conforme a utilização da plataforma:
-
-- Nome
-- E-mail
-- Telefone
-- Dados de negócios cadastrados
-- Informações fornecidas voluntariamente pelo usuário
-
-Os dados de negócios cadastrados podem incluir, por exemplo, nome do estabelecimento, descrição, endereço, categoria, subcategoria, horário de funcionamento, meios de contato, imagens, redes sociais e outras informações inseridas pelo próprio usuário responsável pelo cadastro.
-
-3. Finalidade do uso dos dados
-
-Os dados coletados são utilizados para as seguintes finalidades:
-
-- Autenticação de usuários e acesso a áreas restritas
-- Cadastro de empresas, comércios, serviços e instituições na plataforma
-- Exibição de informações públicas para consulta pelos moradores e visitantes
-- Contato entre usuários e negócios, incluindo acesso a telefone, WhatsApp, endereço e outros meios de contato disponibilizados
-- Melhoria da plataforma, de suas funcionalidades, desempenho, organização das informações e experiência de uso
-
-4. Compartilhamento de dados
-
-O Tem Aki no Bairro não comercializa dados pessoais dos usuários.
-
-O compartilhamento de dados ocorre apenas quando necessário para o funcionamento do sistema, hospedagem, autenticação, armazenamento ou prestação dos serviços oferecidos pela própria plataforma, sempre dentro de limites compatíveis com a finalidade do serviço.
-
-Informações de negócios cadastrados podem ser exibidas publicamente quando essa for a finalidade natural do serviço, permitindo que moradores encontrem estabelecimentos, serviços e instituições locais.
-
-5. Armazenamento e segurança
-
-Os dados são armazenados com utilização do Supabase, plataforma empregada para autenticação, banco de dados e recursos relacionados ao funcionamento do sistema.
-
-Adotamos medidas razoáveis de segurança, administrativas e técnicas, para proteger os dados contra acesso não autorizado, uso indevido, alteração, divulgação ou destruição indevida. Ainda assim, nenhum sistema é totalmente isento de riscos, razão pela qual recomendamos que os usuários também adotem boas práticas de segurança.
-
-6. Direitos do usuário
-
-Nos termos da LGPD, o usuário pode solicitar, observadas as obrigações legais e regulatórias aplicáveis:
-
-- Atualização de seus dados
-- Correção de dados incompletos, inexatos ou desatualizados
-- Exclusão de dados pessoais, quando cabível
-
-Solicitações relacionadas aos dados podem ser feitas pelos canais de contato informados nesta política.
-
-7. Cookies e tecnologias semelhantes
-
-O Tem Aki no Bairro pode utilizar cookies e tecnologias semelhantes para autenticação, manutenção de sessão, funcionamento do sistema, melhoria de desempenho e recursos essenciais da plataforma.
-
-Esses recursos ajudam a reconhecer sessões ativas, manter preferências básicas de navegação e garantir o funcionamento adequado de áreas restritas e funcionalidades do serviço.
-
-8. Contato
-
-Para dúvidas, solicitações relacionadas à privacidade ou exercício de direitos previstos na LGPD, entre em contato:
-
-Nome: ${appMeta.developer.name}
-E-mail: ${appMeta.developer.email}
-Telefone: ${appMeta.developer.phoneLabel}
-
-9. Atualização da política
-
-Esta Política de Privacidade pode ser alterada periodicamente para refletir melhorias da plataforma, mudanças operacionais, atualizações legais ou regulatórias. Recomendamos a consulta periódica desta página para ciência da versão mais atual.`;
-
-  const termsOfUse = `TERMOS DE USO
-Tem Aki no Bairro
-
-Última atualização: ${updatedAt}
-
-Ao utilizar o sistema, você concorda em fornecer dados verdadeiros e respeitar as regras de uso do catálogo.`;
-
   return (
     <Routes>
       <Route element={<MainLayout />}>
@@ -750,9 +718,9 @@ Ao utilizar o sistema, você concorda em fornecer dados verdadeiros e respeitar 
         <Route path="profile" element={<PrivateRoute><Profile /></PrivateRoute>} />
         <Route path="owner/dashboard" element={<PrivateRoute><OwnerDashboard /></PrivateRoute>} />
         <Route path="developer-contacts" element={<DeveloperContactsPage />} />
-        <Route path="privacy-policy" element={<StaticTextPage title="Política de Privacidade" content={privacyPolicy} />} />
-        <Route path="politica-de-privacidade" element={<StaticTextPage title="Política de Privacidade" content={privacyPolicy} />} />
-        <Route path="terms-of-use" element={<StaticTextPage title="Termos de Uso" content={termsOfUse} />} />
+        <Route path="privacy-policy" element={<StaticTextPage document={privacyPolicyDocument} />} />
+        <Route path="politica-de-privacidade" element={<StaticTextPage document={privacyPolicyDocument} />} />
+        <Route path="terms-of-use" element={<StaticTextPage document={termsOfServiceDocument} />} />
       </Route>
 
       <Route path="relatorio-compartilhado/:token" element={<SharedReport />} />
@@ -765,8 +733,8 @@ Ao utilizar o sistema, você concorda em fornecer dados verdadeiros e respeitar 
         <Route path="mapa" element={<Geolocation />} />
         <Route path="proximos" element={<AppNearby />} />
         <Route path="sobre" element={<AppAboutPage />} />
-        <Route path="politica-de-privacidade" element={<AppStaticTextPage title="Política de Privacidade" content={privacyPolicy} />} />
-        <Route path="termos-de-uso" element={<AppStaticTextPage title="Termos de Uso" content={termsOfUse} />} />
+        <Route path="politica-de-privacidade" element={<AppStaticTextPage document={privacyPolicyDocument} />} />
+        <Route path="termos-de-uso" element={<AppStaticTextPage document={termsOfServiceDocument} />} />
         <Route path="contato-desenvolvedor" element={<AppDeveloperContactsPage />} />
         <Route path="business/:id" element={<AppBusinessDetails />} />
       </Route>

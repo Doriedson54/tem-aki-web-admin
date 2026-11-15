@@ -1,15 +1,26 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import api from "../../services/api";
 import type { ActivityItem, ApiResponse, Business } from "../../types";
 import { Card } from "../../components/ui/Card";
 import { Link } from "react-router-dom";
 import { ExternalLink, Grid, Pencil, MessageSquare, Store, Users } from "lucide-react";
 
+type LeadStatus = "novo" | "em_atendimento" | "concluido";
+
 type LeadItem = {
     id: string;
-    name: string;
-    whatsapp: string;
+    name: string | null;
+    whatsapp: string | null;
+    status?: LeadStatus | null;
+    closed_at?: string | null;
+    anonymized_at?: string | null;
     created_at: string;
+};
+
+const LEAD_STATUS_LABEL: Record<LeadStatus, string> = {
+    novo: "Novo",
+    em_atendimento: "Em atendimento",
+    concluido: "Concluído",
 };
 
 type DashboardPayload = {
@@ -27,20 +38,45 @@ type DashboardPayload = {
 export function Dashboard() {
     const [loading, setLoading] = useState(true);
     const [data, setData] = useState<DashboardPayload | null>(null);
+    const [pendingLeadId, setPendingLeadId] = useState<string | null>(null);
+
+    const load = useCallback(async () => {
+        const resp = await api.get<ApiResponse<DashboardPayload>>("/dashboard/recent");
+        if (resp.data.success) setData(resp.data.data);
+    }, []);
 
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
         (async () => {
             try {
-                const resp = await api.get<ApiResponse<DashboardPayload>>("/dashboard/recent");
-                if (!cancelled && resp.data.success) setData(resp.data.data);
+                await load();
             } finally {
                 if (!cancelled) setLoading(false);
             }
         })();
         return () => { cancelled = true; };
-    }, []);
+    }, [load]);
+
+    const updateLeadStatus = async (lead: LeadItem, status: LeadStatus) => {
+        if (pendingLeadId) return;
+        const label = lead.name || "este lead";
+        if (status === "concluido") {
+            const confirmed = window.confirm(
+                `Concluir o atendimento de "${label}"?\n\nO nome e o WhatsApp serão eliminados definitivamente. Apenas as estatísticas anonimizadas serão preservadas.`
+            );
+            if (!confirmed) return;
+        }
+        setPendingLeadId(lead.id);
+        try {
+            await api.patch(`/leads/${lead.id}`, { status });
+            await load();
+        } catch {
+            window.alert("Não foi possível atualizar o lead. Tente novamente.");
+        } finally {
+            setPendingLeadId(null);
+        }
+    };
 
     return (
         <div className="space-y-space-6">
@@ -175,16 +211,47 @@ export function Dashboard() {
                             <div className="mt-space-4">
                                 <div className="text-text-xs font-semibold text-text-muted uppercase tracking-wide">Leads recentes</div>
                                 <div className="mt-space-3 space-y-space-3">
-                                    {(data?.recentLeads || []).slice(0, 6).map((l) => (
-                                        <div key={l.id} className="flex items-start justify-between gap-space-3">
-                                            <div className="min-w-0">
-                                                <div className="font-semibold text-text-primary truncate">{l.name}</div>
-                                                <div className="text-text-xs text-text-muted">
-                                                    {l.whatsapp} • {new Date(l.created_at).toLocaleDateString("pt-BR")}
+                                    {(data?.recentLeads || []).slice(0, 6).map((l) => {
+                                        const isConcluded = l.status === "concluido" || Boolean(l.anonymized_at);
+                                        const statusValue: LeadStatus = l.status || (isConcluded ? "concluido" : "novo");
+                                        const displayName = l.name || (isConcluded ? "Lead anonimizado" : "Lead");
+                                        const displayContact = l.whatsapp || (isConcluded ? "Dados removidos" : "");
+                                        return (
+                                            <div key={l.id} className="flex items-start justify-between gap-space-3">
+                                                <div className="min-w-0">
+                                                    <div className="font-semibold text-text-primary truncate">{displayName}</div>
+                                                    <div className="text-text-xs text-text-muted">
+                                                        {displayContact ? `${displayContact} • ` : ""}{new Date(l.created_at).toLocaleDateString("pt-BR")}
+                                                    </div>
+                                                    <span className="mt-1 inline-flex items-center rounded-radius-full border border-border-default px-2 py-0.5 text-text-xs font-semibold text-text-secondary bg-surface-subtle">
+                                                        {LEAD_STATUS_LABEL[statusValue]}
+                                                    </span>
                                                 </div>
+                                                {!isConcluded && (
+                                                    <div className="flex shrink-0 items-center gap-1">
+                                                        {statusValue !== "em_atendimento" && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => updateLeadStatus(l, "em_atendimento")}
+                                                                disabled={pendingLeadId === l.id}
+                                                                className="rounded-radius-md border border-border-default bg-surface-card px-2 py-1 text-text-xs font-semibold text-text-secondary hover:bg-surface-subtle hover:text-text-primary transition-colors disabled:opacity-50"
+                                                            >
+                                                                Em atendimento
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => updateLeadStatus(l, "concluido")}
+                                                            disabled={pendingLeadId === l.id}
+                                                            className="rounded-radius-md border border-border-default bg-surface-card px-2 py-1 text-text-xs font-semibold text-status-success hover:bg-surface-subtle transition-colors disabled:opacity-50"
+                                                        >
+                                                            Concluir
+                                                        </button>
+                                                    </div>
+                                                )}
                                             </div>
-                                        </div>
-                                    ))}
+                                        );
+                                    })}
                                     {(!data?.recentLeads || data.recentLeads.length === 0) && (
                                         <div className="text-text-secondary text-text-sm">Sem leads.</div>
                                     )}

@@ -723,6 +723,18 @@ export function BusinessForm() {
                             {saving ? "Salvando..." : "Salvar Negócio"}
                         </Button>
                     </div>
+
+                    <p className="mt-space-3 text-right text-text-xs text-text-muted">
+                        O cadastro e o uso da plataforma são regidos pelos{" "}
+                        <Link to="/terms-of-use" className="font-medium text-action-primary underline-offset-2 hover:underline">
+                            Termos de Serviço
+                        </Link>{" "}
+                        e pela{" "}
+                        <Link to="/politica-de-privacidade" className="font-medium text-action-primary underline-offset-2 hover:underline">
+                            Política de Privacidade
+                        </Link>
+                        .
+                    </p>
                 </form>
             )}
         </div>

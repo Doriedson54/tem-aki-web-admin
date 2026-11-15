@@ -94,6 +94,7 @@ export function AppBusinessDetails() {
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewFeedback, setReviewFeedback] = useState("");
   const [reviewError, setReviewError] = useState("");
+  const [authorPublic, setAuthorPublic] = useState(false);
   const galleryTrackRef = useRef<HTMLDivElement | null>(null);
   const viewerTrackRef = useRef<HTMLDivElement | null>(null);
   const trackedViewRef = useRef<string | null>(null);
@@ -317,6 +318,11 @@ export function AppBusinessDetails() {
       return;
     }
 
+    if (!authorPublic) {
+      setReviewError("Confirme o aviso de que seu nome ou apelido poderá ser exibido publicamente.");
+      return;
+    }
+
     setSubmittingReview(true);
     try {
       const response = await api.post("/reviews", {
@@ -324,23 +330,27 @@ export function AppBusinessDetails() {
         rating,
         author_name: trimmedAuthorName,
         content: trimmedComment,
+        author_public: authorPublic,
       });
 
       if (response.data?.success) {
         setAuthorName("");
         setRating(0);
         setComment("");
+        setAuthorPublic(false);
         setReviewFeedback("Obrigado! Sua avaliação foi enviada e será analisada antes da publicação.");
       } else {
         setReviewError(response.data?.message || "Erro ao enviar avaliação. Tente novamente.");
       }
     } catch (error) {
-      console.error("Erro ao enviar avaliação no app", error);
+      // Não registrar o objeto de erro completo: ele carrega o payload da
+      // requisição (nome/apelido e comentário da avaliação).
+      console.error("Erro ao enviar avaliação no app", error instanceof Error ? error.message : String(error));
       setReviewError("Erro ao enviar avaliação. Tente novamente.");
     } finally {
       setSubmittingReview(false);
     }
-  }, [authorName, comment, id, rating]);
+  }, [authorName, authorPublic, comment, id, rating]);
 
   const whatsappLink = buildWhatsAppLink(business?.whatsapp || business?.phone || "", "Olá, vi seu perfil no Tem Aki no Bairro!");
   const openingHoursText =
@@ -614,6 +624,20 @@ export function AppBusinessDetails() {
                       <div className="mt-space-2 text-text-xs text-text-muted">{comment.length}/500 caracteres</div>
                     </div>
 
+                    <label htmlFor="app-review-author-public" className="flex items-start gap-space-2 cursor-pointer">
+                      <input
+                        id="app-review-author-public"
+                        type="checkbox"
+                        checked={authorPublic}
+                        onChange={(e) => setAuthorPublic(e.target.checked)}
+                        disabled={submittingReview}
+                        className="mt-space-1 h-4 w-4 shrink-0 rounded border-border-default text-action-primary focus:ring-action-primary/30"
+                      />
+                      <span className="text-text-xs text-text-secondary">
+                        Entendi que meu nome ou apelido informado poderá ser exibido publicamente junto à avaliação.
+                      </span>
+                    </label>
+
                     {reviewError && (
                       <div className="rounded-radius-xl border border-status-error/20 bg-status-error/10 px-space-4 py-space-3 text-text-sm text-status-error">
                         {reviewError}
@@ -626,7 +650,7 @@ export function AppBusinessDetails() {
                       </div>
                     )}
 
-                    <Button type="submit" className="w-full h-12" disabled={submittingReview || rating < 1 || !authorName.trim()}>
+                    <Button type="submit" className="w-full h-12" disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}>
                       {submittingReview ? "Enviando..." : "Enviar Avaliação"}
                     </Button>
                   </form>

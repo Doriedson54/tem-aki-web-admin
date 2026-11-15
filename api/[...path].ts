@@ -43,6 +43,12 @@ const STANDARD_CATEGORIES = [
 ];
 const REVIEW_STATUS_VALUES = ['pending', 'approved', 'rejected'] as const;
 const BUSINESS_EVENT_TYPES = ['profile_view', 'phone_click', 'whatsapp_click', 'map_click', 'share', 'favorite'] as const;
+const LEAD_STATUS_VALUES = ['novo', 'em_atendimento', 'concluido'] as const;
+const LEAD_SELECT_FULL = 'id, name, whatsapp, search_term, status, closed_at, anonymized_at, created_at';
+const LEAD_SELECT_LEGACY = 'id, name, whatsapp, search_term, created_at';
+// Ciclo de vida (encerramento seguro): distingue suspensão, desativação,
+// encerramento e (quando autorizada) exclusão física.
+type LifecycleState = 'active' | 'suspended' | 'deactivated' | 'closed';
 const REVIEW_AUTHOR_NAME_MAX_LENGTH = 80;
 const REVIEW_CONTENT_MAX_LENGTH = 500;
 const NOMINATIM_BASE_URL = 'https://nominatim.openstreetmap.org/search';
@@ -68,6 +74,18 @@ const POPULAR_REFERENCE_PATTERNS = [
 
 type ReviewStatus = (typeof REVIEW_STATUS_VALUES)[number];
 type BusinessEventType = (typeof BUSINESS_EVENT_TYPES)[number];
+type LeadStatus = (typeof LEAD_STATUS_VALUES)[number];
+
+type LeadRow = {
+  id: string;
+  name: string | null;
+  whatsapp: string | null;
+  search_term?: string | null;
+  status?: string | null;
+  closed_at?: string | null;
+  anonymized_at?: string | null;
+  created_at: string;
+};
 
 const normalizeCategoryName = (value: unknown) => String(value || '').trim().toLowerCase();
 const STANDARD_CATEGORY_NAME_SET = new Set(STANDARD_CATEGORIES.map((c) => normalizeCategoryName(c.name)));
@@ -1120,6 +1138,33 @@ function normalizeBoolean(value: unknown): boolean | undefined {
   return undefined;
 }
 
+function extractStoragePathFromPublicUrl(url: unknown, bucket: string): string | null {
+  if (typeof url !== 'string' || !url) return null;
+  const marker = `/storage/v1/object/public/${bucket}/`;
+  const index = url.indexOf(marker);
+  if (index === -1) return null;
+  const rawPath = url.slice(index + marker.length).split('?')[0];
+  if (!rawPath) return null;
+  try {
+    return decodeURIComponent(rawPath);
+  } catch {
+    return rawPath;
+  }
+}
+
+function resolveImageStoragePath(rawId: string, imageUrl: string | null, bucket: string): string | null {
+  const fromUrl = extractStoragePathFromPublicUrl(imageUrl, bucket);
+  if (fromUrl) return fromUrl;
+  // Id sintético gerado pela listagem direta do Storage: `${businessId}:${fileName}:${index}`.
+  const parts = rawId.split(':');
+  if (parts.length >= 3) {
+    const businessId = parts[0];
+    const fileName = parts.slice(1, -1).join(':');
+    if (isValidUuid(businessId) && fileName) return `businesses/${businessId}/${fileName}`;
+  }
+  return null;
+}
+
 function isMissingColumnError(error: unknown, columnName: string): boolean {
   const message = typeof (error as { message?: unknown })?.message === 'string' ? (error as { message: string }).message : '';
   if (!message) return false;
@@ -1609,6 +1654,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       if (a === 'register' && req.method !== 'POST') return methodNotAllowed(res);
       if (a === 'bootstrap-admin' && req.method !== 'POST') return methodNotAllowed(res);
       if (a === 'profile' && req.method !== 'PUT') return methodNotAllowed(res);
+      if (a === 'account' && req.method !== 'PATCH') return methodNotAllowed(res);
 
       if (a === 'login' && req.method === 'POST') {
         const body = await readJson(req);
@@ -1621,13 +1667,21 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         if (error || !data.session || !data.user) return json(res, 401, { success: false, message: 'Credenciais inválidas' });
 
         const supabaseAdmin = getSupabaseAdmin();
-        const profileRes = await supabaseAdmin.from('profiles').select('role, username').eq('id', data.user.id).maybeSingle();
+        const profileResFull = await supabaseAdmin.from('profiles').select('role, username, status').eq('id', data.user.id).maybeSingle();
+        let profile: { role?: string | null; username?: string | null; status?: string | null } | null = profileResFull.data ?? null;
+        if (profileResFull.error && isMissingColumnError(profileResFull.error, 'status')) {
+          const profileResLegacy = await supabaseAdmin.from('profiles').select('role, username').eq('id', data.user.id).maybeSingle();
+          profile = profileResLegacy.data ?? null;
+        }
+        if (profile?.status && profile.status !== 'active') {
+          return json(res, 403, { success: false, message: 'Conta suspensa ou encerrada. Procure o canal de privacidade para regularizar.' });
+        }
 
         const user = {
           id: data.user.id,
           email: data.user.email,
-          username: profileRes.data?.username || data.user.email?.split('@')[0] || 'user',
-          role: profileRes.data?.role || 'user',
+          username: profile?.username || data.user.email?.split('@')[0] || 'user',
+          role: profile?.role || 'user',
         };
 
         return json(res, 200, {
@@ -1806,6 +1860,57 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
         if (profileRes.error) return json(res, 500, { success: false, message: profileRes.error.message });
         return json(res, 201, { success: true, data: { user: profileRes.data } });
+      }
+
+      // Encerramento seguro de conta: suspende/desativa/encerra/reativa o perfil
+      // SEM apagar o usuário de autenticação nem dados associados.
+      if (a === 'account' && b && req.method === 'PATCH') {
+        const requester = await requireAuth(req);
+        requireRole(requester, ['admin']);
+
+        if (!isValidUuid(b)) return json(res, 400, { success: false, message: 'id inválido' });
+
+        const body = await readJson(req);
+        const action = typeof body?.action === 'string' ? body.action : '';
+        const reasonRaw = typeof body?.reason === 'string' ? body.reason.trim() : '';
+        const reason = reasonRaw ? reasonRaw.slice(0, 500) : null;
+
+        const actionMap: Record<string, LifecycleState> = {
+          suspend: 'suspended',
+          deactivate: 'deactivated',
+          close: 'closed',
+          reactivate: 'active',
+        };
+        const nextState = actionMap[action];
+        if (!nextState) {
+          return json(res, 400, { success: false, message: `action inválida. Use: ${Object.keys(actionMap).join(', ')}` });
+        }
+
+        const now = new Date().toISOString();
+        const payload: Record<string, unknown> = {
+          status: nextState,
+          lifecycle_updated_at: now,
+          lifecycle_reason: nextState === 'active' ? null : reason,
+          closed_at: nextState === 'closed' ? now : null,
+        };
+
+        const supabaseAdmin = getSupabaseAdmin();
+        const { data, error } = await supabaseAdmin
+          .from('profiles')
+          .update(payload)
+          .eq('id', b)
+          .select('id, username, role, status, lifecycle_updated_at, lifecycle_reason, closed_at')
+          .single();
+
+        if (error) {
+          const missingColumns = findMissingColumns(error, Object.keys(payload));
+          if (missingColumns.length > 0) {
+            return json(res, 500, { success: false, message: missingColumnsMessage(missingColumns), error: { missingColumns } });
+          }
+          return json(res, 500, { success: false, message: error.message });
+        }
+
+        return json(res, 200, { success: true, data });
       }
     }
 
@@ -2323,6 +2428,54 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         return json(res, 200, { success: true, data: business });
       }
 
+      // Encerramento seguro: suspensão, desativação, encerramento e reativação.
+      // NUNCA executa exclusão física; apenas altera o estado de ciclo de vida.
+      if (b === 'lifecycle' && a && req.method === 'PATCH') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const body = await readJson(req);
+        const action = typeof body?.action === 'string' ? body.action : '';
+        const reasonRaw = typeof body?.reason === 'string' ? body.reason.trim() : '';
+        const reason = reasonRaw ? reasonRaw.slice(0, 500) : null;
+
+        const actionMap: Record<string, LifecycleState> = {
+          suspend: 'suspended',
+          deactivate: 'deactivated',
+          close: 'closed',
+          reactivate: 'active',
+        };
+        const nextState = actionMap[action];
+        if (!nextState) {
+          return json(res, 400, { success: false, message: `action inválida. Use: ${Object.keys(actionMap).join(', ')}` });
+        }
+
+        const now = new Date().toISOString();
+        const payload: Record<string, unknown> = {
+          status: nextState === 'active' ? 'active' : 'inactive',
+          lifecycle_state: nextState,
+          lifecycle_updated_at: now,
+          lifecycle_reason: nextState === 'active' ? null : reason,
+        };
+
+        const { data, error } = await supabase
+          .from('businesses')
+          .update(payload)
+          .eq('id', a)
+          .select('id, name, status, lifecycle_state, lifecycle_updated_at, lifecycle_reason')
+          .single();
+
+        if (error) {
+          const missingColumns = findMissingColumns(error, Object.keys(payload));
+          if (missingColumns.length > 0) {
+            return json(res, 500, { success: false, message: missingColumnsMessage(missingColumns), error: { missingColumns } });
+          }
+          return json(res, 500, { success: false, message: error.message });
+        }
+
+        return json(res, 200, { success: true, data });
+      }
+
       if (a && req.method === 'PUT') {
         const user = await requireAuth(req);
         requireRole(user, ['admin']);
@@ -2371,9 +2524,54 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       if (a && req.method === 'DELETE') {
         const user = await requireAuth(req);
         requireRole(user, ['admin']);
+
+        // Exclusão física: operação destrutiva e irreversível. Exige
+        // confirmação explícita para não ser disparada por engano. O caminho
+        // recomendado é o encerramento seguro (PATCH .../lifecycle).
+        const confirmRaw = getQuery(req, 'confirm') || getQuery(req, 'purge');
+        const confirmed = confirmRaw === '1' || confirmRaw === 'true' || confirmRaw === 'purge';
+        if (!confirmed) {
+          return json(res, 409, {
+            success: false,
+            message:
+              'Exclusão física requer confirmação explícita (?confirm=purge). Para encerrar sem apagar dados, use PATCH /businesses/:id/lifecycle.',
+          });
+        }
+
+        const bucket = process.env.SUPABASE_STORAGE_BUCKET || 'business-images';
+        const prefix = `businesses/${a}`;
+
+        // Remove os arquivos de imagem do estabelecimento no Storage para não
+        // deixar arquivos órfãos. Se a remoção falhar, o resultado é sinalizado
+        // (não se declara limpeza concluída com objeto remanescente) e o prefixo
+        // fica registrado para nova tentativa, sem expor dados pessoais.
+        let storageRemoved = true;
+        let storagePending = 0;
+
+        const listRes = await supabase.storage.from(bucket).list(prefix, { limit: 1000 });
+        if (listRes.error) {
+          storageRemoved = false;
+          console.error('[businesses] storage list failed', { businessId: a, prefix, error: listRes.error.message });
+        } else if (Array.isArray(listRes.data) && listRes.data.length > 0) {
+          const paths = listRes.data
+            .filter((f) => typeof f.name === 'string' && f.name.length > 0)
+            .map((f) => `${prefix}/${f.name}`);
+          if (paths.length > 0) {
+            const removeRes = await supabase.storage.from(bucket).remove(paths);
+            if (removeRes.error) {
+              storageRemoved = false;
+              storagePending = paths.length;
+              console.error('[businesses] storage remove failed', { businessId: a, prefix, pending: paths.length, error: removeRes.error.message });
+            }
+          }
+        }
+
+        // Remove as linhas de imagens vinculadas (caso a FK não seja cascade).
+        await supabase.from('business_images').delete().eq('business_id', a);
+
         const { error } = await supabase.from('businesses').delete().eq('id', a);
         if (error) return json(res, 500, { success: false, message: error.message });
-        return json(res, 200, { success: true });
+        return json(res, 200, { success: true, data: { storageRemoved, storagePending } });
       }
 
       return methodNotAllowed(res);
@@ -2429,7 +2627,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
             .limit(30),
           supabase
             .from('leads')
-            .select('id, name, whatsapp, created_at')
+            .select(LEAD_SELECT_FULL)
             .order('created_at', { ascending: false })
             .limit(30),
           supabase
@@ -2443,7 +2641,16 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         ]);
 
         const recentBusinesses = recentBusinessesRes.data || [];
-        const recentLeads = leadsRes.data || [];
+
+        let recentLeads: LeadRow[] = leadsRes.data || [];
+        if (leadsRes.error && isMissingColumnError(leadsRes.error, 'status')) {
+          const legacyLeadsRes = await supabase
+            .from('leads')
+            .select(LEAD_SELECT_LEGACY)
+            .order('created_at', { ascending: false })
+            .limit(30);
+          recentLeads = legacyLeadsRes.data || [];
+        }
 
         type Activity = {
           id: string;
@@ -2494,13 +2701,14 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           });
         }
 
-        for (const lItem of leadsRes.data || []) {
+        for (const lItem of recentLeads) {
           const createdAt = typeof lItem.created_at === 'string' ? lItem.created_at : new Date().toISOString();
+          const isAnonymized = Boolean(lItem.anonymized_at);
           activities.push({
             id: `lead:${lItem.id}:${createdAt}`,
             type: 'lead',
             action: 'Novo lead',
-            title: lItem.name ? String(lItem.name) : 'Lead',
+            title: isAnonymized || !lItem.name ? 'Lead (anonimizado)' : String(lItem.name),
             created_at: createdAt,
             entity_id: lItem.id,
           });
@@ -2946,7 +3154,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         );
 
         if (error) {
-          console.error('[favorites] GET failed', { userId: user.id, error: normalizeSupabaseError(error) });
+          console.error('[favorites] GET failed', { error: normalizeSupabaseError(error) });
           const resp = supabaseErrorResponse(error);
           return json(res, resp.status, resp.body);
         }
@@ -2972,7 +3180,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           if (code === '23505' || msg.toLowerCase().includes('duplicate')) {
             return json(res, 200, { success: true, message: 'Favorito já existe' });
           }
-          console.error('[favorites] POST failed', { userId: user.id, businessId, error: normalizeSupabaseError(error) });
+          console.error('[favorites] POST failed', { businessId, error: normalizeSupabaseError(error) });
           const resp = supabaseErrorResponse(error);
           return json(res, resp.status, resp.body);
         }
@@ -2984,7 +3192,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           supabase.from('favorites').select('id').eq(userIdField, user.id).eq('business_id', b).maybeSingle()
         );
         if (error) {
-          console.error('[favorites] CHECK failed', { userId: user.id, businessId: b, error: normalizeSupabaseError(error) });
+          console.error('[favorites] CHECK failed', { businessId: b, error: normalizeSupabaseError(error) });
           const resp = supabaseErrorResponse(error);
           return json(res, resp.status, resp.body);
         }
@@ -2996,7 +3204,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           supabase.from('favorites').delete().eq(userIdField, user.id).eq('business_id', a)
         );
         if (error) {
-          console.error('[favorites] DELETE failed', { userId: user.id, businessId: a, error: normalizeSupabaseError(error) });
+          console.error('[favorites] DELETE failed', { businessId: a, error: normalizeSupabaseError(error) });
           const resp = supabaseErrorResponse(error);
           return json(res, resp.status, resp.body);
         }
@@ -3007,25 +3215,169 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
     }
 
     if (resource === 'leads') {
-      if (req.method !== 'POST') return methodNotAllowed(res);
-      const body = await readJson(req);
-      const name = body?.name;
-      const whatsapp = body?.whatsapp;
-      const searchTerm = body?.searchTerm;
-      if (!name || !whatsapp) return json(res, 400, { success: false, message: 'name e whatsapp são obrigatórios' });
-
       const supabase = getSupabaseAdmin();
-      const { data, error } = await supabase
-        .from('leads')
-        .insert([{ name, whatsapp, search_term: searchTerm || null }])
-        .select('*')
-        .single();
 
-      if (error) return json(res, 500, { success: false, message: error.message });
-      return json(res, 201, { success: true, data });
+      // Captura pública de lead (formulário do site/app).
+      if (!a && req.method === 'POST') {
+        const body = await readJson(req);
+        const name = body?.name;
+        const whatsapp = body?.whatsapp;
+        const searchTerm = body?.searchTerm;
+        if (!name || !whatsapp) return json(res, 400, { success: false, message: 'name e whatsapp são obrigatórios' });
+
+        const { data, error } = await supabase
+          .from('leads')
+          .insert([{ name, whatsapp, search_term: searchTerm || null }])
+          .select('*')
+          .single();
+
+        if (error) {
+          console.error('[leads] POST failed', { error: normalizeSupabaseError(error) });
+          return json(res, 500, { success: false, message: error.message });
+        }
+        return json(res, 201, { success: true, data });
+      }
+
+      // Listagem administrativa com o estado do ciclo de atendimento.
+      if (!a && req.method === 'GET') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const limitRaw = getQuery(req, 'limit');
+        const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 200;
+        const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(limit, 500) : 200;
+
+        let data: LeadRow[] | null = null;
+        let error: unknown = null;
+        ({ data, error } = await supabase
+          .from('leads')
+          .select(LEAD_SELECT_FULL)
+          .order('created_at', { ascending: false })
+          .limit(safeLimit));
+
+        if (error && isMissingColumnError(error, 'status')) {
+          ({ data, error } = await supabase
+            .from('leads')
+            .select(LEAD_SELECT_LEGACY)
+            .order('created_at', { ascending: false })
+            .limit(safeLimit));
+        }
+
+        if (error) {
+          console.error('[leads] LIST failed', { error: normalizeSupabaseError(error) });
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+
+        return json(res, 200, { success: true, data: data || [] });
+      }
+
+      // Atualização do ciclo de atendimento e anonimização (M1).
+      if (a && req.method === 'PATCH') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const body = await readJson(req);
+        const nextStatus = typeof body?.status === 'string' ? body.status.trim() : '';
+        if (!LEAD_STATUS_VALUES.includes(nextStatus as LeadStatus)) {
+          return json(res, 400, {
+            success: false,
+            message: `status inválido. Use: ${LEAD_STATUS_VALUES.join(', ')}`,
+          });
+        }
+
+        const now = new Date().toISOString();
+        // A conclusão elimina os identificadores diretos (nome e WhatsApp) e
+        // preserva apenas estatísticas anonimizadas (contagens). Os demais
+        // estados mantêm os dados para continuidade do atendimento.
+        const payload: Record<string, unknown> =
+          nextStatus === 'concluido'
+            ? { status: 'concluido', closed_at: now, anonymized_at: now, name: null, whatsapp: null }
+            : { status: nextStatus };
+
+        const { data, error } = await supabase
+          .from('leads')
+          .update(payload)
+          .eq('id', a)
+          .select(LEAD_SELECT_FULL)
+          .single();
+
+        if (error) {
+          const missingColumns = findMissingColumns(error, ['status', 'closed_at', 'anonymized_at']);
+          if (missingColumns.length > 0) {
+            console.error('[leads] migration missing', { missingColumns });
+            return json(res, 500, { success: false, message: missingColumnsMessage(missingColumns), error: { missingColumns } });
+          }
+          if ((error as { code?: string })?.code === '23502') {
+            return json(res, 500, {
+              success: false,
+              message: 'A migração M1 (01_leads_lifecycle.sql) precisa ser aplicada: name/whatsapp ainda exigem valor.',
+            });
+          }
+          console.error('[leads] PATCH failed', { leadId: a, status: nextStatus, error: normalizeSupabaseError(error) });
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+
+        return json(res, 200, { success: true, data });
+      }
+
+      return methodNotAllowed(res);
     }
 
     if (resource === 'business-events') {
+      // Agregação diária (admin) — idempotente. Recalcula e grava/atualiza o
+      // agregado anonimizado do dia informado (padrão: dia anterior, UTC).
+      if (a === 'aggregate' && req.method === 'POST') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const body = await readJson(req);
+        const dayInput = typeof body?.day === 'string' ? body.day.trim() : '';
+        const day = dayInput || new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+          return json(res, 400, { success: false, message: 'day deve estar no formato YYYY-MM-DD' });
+        }
+
+        const supabase = getSupabaseAdmin();
+        const { data, error } = await supabase.rpc('aggregate_business_events_day', { p_day: day });
+        if (error) {
+          console.error('[business-events] aggregate failed', { day, error: normalizeSupabaseError(error) });
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+        return json(res, 200, { success: true, data: { day, affected: typeof data === 'number' ? data : null } });
+      }
+
+      // Expurgo (admin) — NÃO é executado automaticamente. Exige confirmação
+      // explícita e backup prévio. Trabalha por dias UTC completos: agrega
+      // todos os dias elegíveis ANTES de excluir e só remove os eventos de
+      // dias já consolidados. Não remove os agregados diários.
+      if (a === 'purge' && req.method === 'POST') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const body = await readJson(req);
+        if (body?.confirm !== true) {
+          return json(res, 400, {
+            success: false,
+            message: 'Confirmação obrigatória: envie { "confirm": true } para executar o expurgo.',
+          });
+        }
+
+        const daysRaw = typeof body?.retentionDays === 'number' ? body.retentionDays : Number.parseInt(String(body?.retentionDays ?? ''), 10);
+        const retentionDays = Number.isFinite(daysRaw) && daysRaw > 0 ? Math.floor(daysRaw) : 90;
+
+        const supabase = getSupabaseAdmin();
+        const { data, error } = await supabase.rpc('purge_business_events_older_than', { p_days: retentionDays });
+        if (error) {
+          console.error('[business-events] purge failed', { retentionDays, error: normalizeSupabaseError(error) });
+          const resp = supabaseErrorResponse(error);
+          return json(res, resp.status, resp.body);
+        }
+        return json(res, 200, { success: true, data: { retentionDays, deleted: typeof data === 'number' ? data : null } });
+      }
+
       if (req.method !== 'POST') return methodNotAllowed(res);
 
       const body = await readJson(req);
@@ -3299,6 +3651,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         const commentOrContent = body?.comment ?? body?.content ?? null;
         const authorName = sanitizeText(authorNameRaw, REVIEW_AUTHOR_NAME_MAX_LENGTH);
         const content = sanitizeText(commentOrContent, REVIEW_CONTENT_MAX_LENGTH, { multiline: true });
+        const authorPublic = Boolean(body?.author_public ?? body?.authorPublic);
 
         if (!businessId || typeof businessId !== 'string') return json(res, 400, { success: false, message: 'business_id é obrigatório' });
         if (!Number.isFinite(ratingValue)) return json(res, 400, { success: false, message: 'rating é obrigatório' });
@@ -3309,15 +3662,20 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         if (commentOrContent != null && typeof commentOrContent !== 'string') {
           return json(res, 400, { success: false, message: 'content deve ser texto' });
         }
+        if (!authorPublic) {
+          return json(res, 400, {
+            success: false,
+            message: 'É necessário confirmar o aviso de que o nome ou apelido poderá ser exibido publicamente.',
+          });
+        }
 
         const safeRating = Math.round(ratingValue);
 
-        const attemptInsert = async (options: { withProfile: boolean; useCommentField: boolean; useProfileId: boolean }) => {
+        const attemptInsert = async (options: { useCommentField: boolean; useProfileId: boolean; withConsent: boolean }) => {
           const contentField = options.useCommentField ? 'comment' : 'content';
           const userIdField = options.useProfileId ? 'profile_id' : 'user_id';
 
           const selectBase = `id, business_id, ${userIdField}, author_name, rating, ${contentField}, status, created_at`;
-          const select = options.withProfile ? `${selectBase}, user:profiles(id, username)` : selectBase;
 
           const payload: Record<string, unknown> = {
             business_id: businessId,
@@ -3328,22 +3686,35 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
             [contentField]: content || null,
           };
 
-          return supabase.from('reviews').insert([payload]).select(select).single();
+          // Registro da manifestação de ciência da exposição pública do nome.
+          if (options.withConsent) {
+            payload.author_public = authorPublic;
+            payload.consent_at = new Date().toISOString();
+          }
+
+          return supabase.from('reviews').insert([payload]).select(selectBase).single();
         };
 
-        let { data, error } = await attemptInsert({ withProfile: false, useCommentField: false, useProfileId: false });
-        if (error && isMissingColumnError(error, 'content')) {
-          ({ data, error } = await attemptInsert({ withProfile: false, useCommentField: true, useProfileId: false }));
-        }
-        if (error && isMissingColumnError(error, 'user_id')) {
-          ({ data, error } = await attemptInsert({ withProfile: false, useCommentField: isMissingColumnError(error, 'content'), useProfileId: true }));
-        }
-        if (error) {
-          ({ data, error } = await attemptInsert({
-            withProfile: false,
-            useCommentField: isMissingColumnError(error, 'content'),
-            useProfileId: isMissingColumnError(error, 'user_id'),
-          }));
+        let useCommentField = false;
+        let useProfileId = false;
+        let withConsent = true;
+
+        let { data, error } = await attemptInsert({ useCommentField, useProfileId, withConsent });
+
+        for (let attempt = 0; attempt < 4 && error; attempt += 1) {
+          let changed = false;
+          if (!useCommentField && isMissingColumnError(error, 'content')) {
+            useCommentField = true;
+            changed = true;
+          } else if (!useProfileId && isMissingColumnError(error, 'user_id')) {
+            useProfileId = true;
+            changed = true;
+          } else if (withConsent && (isMissingColumnError(error, 'author_public') || isMissingColumnError(error, 'consent_at'))) {
+            withConsent = false;
+            changed = true;
+          }
+          if (!changed) break;
+          ({ data, error } = await attemptInsert({ useCommentField, useProfileId, withConsent }));
         }
 
         if (error) {
@@ -3353,7 +3724,6 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           }
           console.error('[reviews] POST failed', {
             businessId,
-            authorName,
             error: normalizeSupabaseError(error),
           });
           const resp = supabaseErrorResponse(error);
@@ -3441,9 +3811,36 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         const user = await requireAuth(req);
         requireRole(user, ['admin']);
 
+        const bucket = process.env.SUPABASE_STORAGE_BUCKET || 'business-images';
+
+        // Recupera a URL pública antes de remover a linha, para excluir também
+        // o arquivo correspondente no Storage e evitar imagens órfãs.
+        const { data: row } = await supabase
+          .from('business_images')
+          .select('id, business_id, image_url')
+          .eq('id', a)
+          .maybeSingle();
+
+        const rowImageUrl =
+          row && typeof (row as { image_url?: unknown }).image_url === 'string'
+            ? (row as { image_url: string }).image_url
+            : null;
+
         const { error } = await supabase.from('business_images').delete().eq('id', a);
         if (error) return json(res, 500, { success: false, message: error.message });
-        return json(res, 200, { success: true });
+
+        const storagePath = resolveImageStoragePath(a, rowImageUrl, bucket);
+        let storageRemoved = false;
+        if (storagePath) {
+          const removeRes = await supabase.storage.from(bucket).remove([storagePath]);
+          if (removeRes.error) {
+            console.error('[business-images] storage remove failed', { storagePath, error: removeRes.error.message });
+          } else {
+            storageRemoved = true;
+          }
+        }
+
+        return json(res, 200, { success: true, data: { storageRemoved } });
       }
 
       return methodNotAllowed(res);

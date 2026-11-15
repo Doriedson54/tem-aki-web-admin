@@ -21,6 +21,8 @@ export async function trackBusinessEvent(payload: TrackBusinessEventPayload): Pr
       visitor_id: visitorId,
     });
   } catch (error) {
-    console.error("Falha ao registrar evento de negocio", error);
+    // Não registrar o objeto de erro completo: ele carrega o payload da
+    // requisição (incluindo o identificador anônimo de visitante) e cabeçalhos.
+    console.error("Falha ao registrar evento de negocio", error instanceof Error ? error.message : String(error));
   }
 }

@@ -30,6 +30,9 @@ export interface Business {
     category_id: string;
     subcategory_id?: string;
     status: 'active' | 'inactive' | 'pending';
+    lifecycle_state?: 'active' | 'suspended' | 'deactivated' | 'closed';
+    lifecycle_updated_at?: string | null;
+    lifecycle_reason?: string | null;
     image_url?: string;
     logo_url?: string;
     category?: Category;

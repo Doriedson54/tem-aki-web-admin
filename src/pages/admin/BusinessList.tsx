@@ -6,7 +6,7 @@ import type { ApiResponse, Business } from "../../types";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
-import { ExternalLink, Pencil, ToggleLeft, ToggleRight, Trash2, X } from "lucide-react";
+import { ExternalLink, Pencil, ToggleLeft, ToggleRight, X } from "lucide-react";
 import { MapComponent } from "../../components/MapComponent";
 import { NOVA_TERRA_DEFAULT_ZOOM } from "../../config/geo";
 
@@ -114,6 +114,19 @@ type GeocodeProgressState = {
 };
 
 const GEOCODE_BATCH_SIZE = 3;
+const LIFECYCLE_STATE_LABELS: Record<string, string> = {
+    active: "ativo",
+    inactive: "inativo",
+    pending: "pendente",
+    suspended: "suspenso",
+    deactivated: "desativado",
+    closed: "encerrado",
+};
+const describeBusinessState = (business: Business): string => {
+    const state =
+        business.lifecycle_state && business.lifecycle_state !== "active" ? business.lifecycle_state : business.status;
+    return LIFECYCLE_STATE_LABELS[state] || state;
+};
 const EMPTY_GEOCODE_STATS: GeocodeBatchStats = {
     successful: 0,
     direct_found: 0,
@@ -465,33 +478,28 @@ export function BusinessList() {
         load();
     }, []);
 
-    const remove = async (id: string) => {
-        const ok = window.confirm("Excluir este negócio?");
-        if (!ok) return;
-        setError("");
-        try {
-            await api.delete(`/businesses/${id}`);
-            await load();
-        } catch {
-            setError("Falha ao excluir.");
-        }
+    const lifecycleConfirmMessages: Record<"suspend" | "deactivate" | "close" | "reactivate", string> = {
+        suspend: "Suspender este negócio? Ele ficará oculto ao público e poderá ser reativado.",
+        deactivate: "Desativar este negócio? Ele ficará oculto ao público e poderá ser reativado.",
+        close:
+            "Encerrar este negócio? Ele ficará oculto e marcado como encerrado. Os dados são preservados; a exclusão definitiva exige autorização específica.",
+        reactivate: "Reativar este negócio? Ele voltará a aparecer publicamente.",
     };
 
-    const toggleStatus = async (item: Business) => {
-        const nextStatus = item.status === "active" ? "inactive" : "active";
-        const ok = window.confirm(nextStatus === "inactive" ? "Inativar este negócio?" : "Ativar este negócio?");
+    const changeLifecycle = async (item: Business, action: "suspend" | "deactivate" | "close" | "reactivate") => {
+        const ok = window.confirm(lifecycleConfirmMessages[action]);
         if (!ok) return;
 
         setError("");
         try {
-            const resp = await api.put(`/businesses/${item.id}`, { status: nextStatus });
+            const resp = await api.patch(`/businesses/${item.id}/lifecycle`, { action });
             if (!resp.data?.success) {
-                setError(resp.data?.message || "Falha ao alterar status.");
+                setError(resp.data?.message || "Falha ao alterar o ciclo de vida.");
                 return;
             }
-            setItems((prev) => prev.map((b) => (b.id === item.id ? { ...b, status: nextStatus } : b)));
+            await load();
         } catch {
-            setError("Falha ao alterar status.");
+            setError("Falha ao alterar o ciclo de vida.");
         }
     };
 
@@ -1061,7 +1069,7 @@ export function BusinessList() {
                                         </td>
                                         <td className="py-3 pr-4">
                                             <span className="inline-flex items-center rounded-radius-full border border-border-default px-2 py-1 text-text-xs font-semibold text-text-secondary bg-surface-subtle">
-                                                {b.status}
+                                                {describeBusinessState(b)}
                                             </span>
                                         </td>
                                         <td className="py-3 pr-4">
@@ -1082,20 +1090,32 @@ export function BusinessList() {
                                                 >
                                                     <Pencil className="h-4 w-4" />
                                                 </Link>
-                                                <button
-                                                    className="inline-flex h-9 w-9 items-center justify-center rounded-radius-md border border-border-default bg-surface-card text-text-secondary hover:bg-surface-subtle hover:text-text-primary transition-colors"
-                                                    onClick={() => toggleStatus(b)}
-                                                    aria-label={b.status === "active" ? "Inativar negócio" : "Ativar negócio"}
-                                                >
-                                                    {b.status === "active" ? <ToggleRight className="h-4 w-4" /> : <ToggleLeft className="h-4 w-4" />}
-                                                </button>
-                                                <button
-                                                    className="inline-flex h-9 w-9 items-center justify-center rounded-radius-md border border-border-default bg-surface-card text-status-error hover:bg-status-error/10 transition-colors"
-                                                    onClick={() => remove(b.id)}
-                                                    aria-label="Excluir negócio"
-                                                >
-                                                    <Trash2 className="h-4 w-4" />
-                                                </button>
+                                                {b.status === "active" ? (
+                                                    <button
+                                                        className="inline-flex h-9 w-9 items-center justify-center rounded-radius-md border border-border-default bg-surface-card text-text-secondary hover:bg-surface-subtle hover:text-text-primary transition-colors"
+                                                        onClick={() => changeLifecycle(b, "suspend")}
+                                                        aria-label="Suspender negócio"
+                                                    >
+                                                        <ToggleLeft className="h-4 w-4" />
+                                                    </button>
+                                                ) : (
+                                                    <button
+                                                        className="inline-flex h-9 w-9 items-center justify-center rounded-radius-md border border-border-default bg-surface-card text-text-secondary hover:bg-surface-subtle hover:text-text-primary transition-colors"
+                                                        onClick={() => changeLifecycle(b, "reactivate")}
+                                                        aria-label="Reativar negócio"
+                                                    >
+                                                        <ToggleRight className="h-4 w-4" />
+                                                    </button>
+                                                )}
+                                                {b.lifecycle_state !== "closed" && (
+                                                    <button
+                                                        className="inline-flex h-9 w-9 items-center justify-center rounded-radius-md border border-border-default bg-surface-card text-text-secondary hover:bg-surface-subtle hover:text-text-primary transition-colors"
+                                                        onClick={() => changeLifecycle(b, "close")}
+                                                        aria-label="Encerrar negócio"
+                                                    >
+                                                        <X className="h-4 w-4" />
+                                                    </button>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>
