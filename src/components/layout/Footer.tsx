@@ -28,6 +28,7 @@ export function Footer() {
                             <li><Link to="/" className="text-text-muted hover:text-white transition-colors">Início</Link></li>
                             <li><Link to="/directory" className="text-text-muted hover:text-white transition-colors">Categorias</Link></li>
                             <li><Link to="/admin" className="text-text-muted hover:text-white transition-colors">Cadastrar Empresa</Link></li>
+                            <li><Link to="/download" className="text-text-muted hover:text-white transition-colors">Instalar aplicativo</Link></li>
                         </ul>
 
                         <h4 className="font-semibold text-white mt-space-6 mb-space-4">Informações</h4>
