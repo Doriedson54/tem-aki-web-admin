@@ -58,6 +58,12 @@ const GEOCODE_BATCH_MAX_LIMIT = 5;
 const NOVA_TERRA_CENTER_LAT = -2.5712107;
 const NOVA_TERRA_CENTER_LNG = -44.1521924;
 const TARGET_NEIGHBORHOOD = 'nova terra';
+// Galeria de fotos dos negócios: TEMPORARIAMENTE DESATIVADA.
+// Cada negócio expõe apenas imagem de capa (image_url) e logo (logo_url).
+// A reativação está prevista como recurso comercial (planos de fotos adicionais).
+// Este é o ponto único de desativação: bloqueia novos uploads de galeria e impede
+// que registros antigos (ou arquivos órfãos do Storage) sejam apresentados.
+const BUSINESS_GALLERY_ENABLED = false;
 const TARGET_CITY = 'sao jose de ribamar';
 const TARGET_STATE = 'maranhao';
 const POPULAR_REFERENCE_PATTERNS = [
@@ -1163,6 +1169,24 @@ function resolveImageStoragePath(rawId: string, imageUrl: string | null, bucket:
     if (isValidUuid(businessId) && fileName) return `businesses/${businessId}/${fileName}`;
   }
   return null;
+}
+
+/**
+ * Indica se o caminho informado corresponde à imagem de capa ou ao logo do
+ * negócio. Nesses casos o arquivo NÃO deve ser removido pela limpeza da galeria.
+ */
+async function isBusinessCoverOrLogoPath(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  businessId: string | null,
+  storagePath: string,
+  bucket: string,
+): Promise<boolean> {
+  if (!businessId || !isValidUuid(businessId)) return false;
+  const { data } = await supabase.from('businesses').select('image_url, logo_url').eq('id', businessId).maybeSingle();
+  if (!data) return false;
+  const coverPath = extractStoragePathFromPublicUrl((data as { image_url?: unknown }).image_url, bucket);
+  const logoPath = extractStoragePathFromPublicUrl((data as { logo_url?: unknown }).logo_url, bucket);
+  return storagePath === coverPath || storagePath === logoPath;
 }
 
 function isMissingColumnError(error: unknown, columnName: string): boolean {
@@ -3742,48 +3766,32 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       const supabase = getSupabaseAdmin();
 
       if (a && req.method === 'GET') {
-        const attemptTable = async () =>
-          supabase
-            .from('business_images')
-            .select('*')
-            .eq('business_id', a)
-            .order('created_at', { ascending: false });
-
-        let { data, error } = await attemptTable();
-
-        if (error) {
-          data = [];
+        // Galeria temporariamente desativada: nenhuma imagem de galeria é
+        // apresentada — nem registros antigos nem arquivos órfãos do Storage.
+        // Assim os perfis públicos exibem apenas capa e logo.
+        if (!BUSINESS_GALLERY_ENABLED) {
+          return json(res, 200, { success: true, data: [] });
         }
 
-        if (Array.isArray(data) && data.length > 0) {
-          return json(res, 200, { success: true, data });
-        }
+        // Fonte única: a tabela business_images. A antiga listagem direta do
+        // bucket foi removida por reexibir arquivos órfãos como se fossem galeria.
+        const { data, error } = await supabase
+          .from('business_images')
+          .select('*')
+          .eq('business_id', a)
+          .order('created_at', { ascending: false });
 
-        const bucket = process.env.SUPABASE_STORAGE_BUCKET || 'business-images';
-        const prefix = `businesses/${a}`;
-        const listRes = await supabase.storage.from(bucket).list(prefix, { limit: 100 });
-        if (listRes.error) return json(res, 200, { success: true, data: [] });
-
-        const items = (listRes.data || [])
-          .filter((f) => typeof f.name === 'string' && f.name.length > 0)
-          .map((f, idx) => {
-            const path = `${prefix}/${f.name}`;
-            const url = supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl;
-            return {
-              id: f.id || `${a}:${f.name}:${idx}`,
-              business_id: a,
-              image_url: url,
-              is_primary: idx === 0,
-              created_at: f.created_at || new Date().toISOString(),
-            };
-          });
-
-        return json(res, 200, { success: true, data: items });
+        if (error) return json(res, 200, { success: true, data: [] });
+        return json(res, 200, { success: true, data: Array.isArray(data) ? data : [] });
       }
 
       if (req.method === 'POST') {
         const user = await requireAuth(req);
         requireRole(user, ['admin']);
+
+        if (!BUSINESS_GALLERY_ENABLED) {
+          return json(res, 403, { success: false, message: 'A galeria de fotos está temporariamente desativada.' });
+        }
 
         const body = await readJson(req);
         const businessId = (typeof a === 'string' && a.length > 0) ? a : body?.business_id;
@@ -3813,34 +3821,51 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
         const bucket = process.env.SUPABASE_STORAGE_BUCKET || 'business-images';
 
-        // Recupera a URL pública antes de remover a linha, para excluir também
-        // o arquivo correspondente no Storage e evitar imagens órfãs.
+        // Recupera os dados antes de remover a linha, para excluir também o
+        // arquivo correspondente no Storage e evitar imagens órfãs.
         const { data: row } = await supabase
           .from('business_images')
           .select('id, business_id, image_url')
           .eq('id', a)
           .maybeSingle();
 
+        const rowBusinessId =
+          row && typeof (row as { business_id?: unknown }).business_id === 'string'
+            ? (row as { business_id: string }).business_id
+            : null;
         const rowImageUrl =
           row && typeof (row as { image_url?: unknown }).image_url === 'string'
             ? (row as { image_url: string }).image_url
             : null;
 
+        // Remove a linha primeiro: o item deixa de alimentar a galeria mesmo que a
+        // remoção física falhe (a falha fica registrada como pendência de retry).
         const { error } = await supabase.from('business_images').delete().eq('id', a);
         if (error) return json(res, 500, { success: false, message: error.message });
 
         const storagePath = resolveImageStoragePath(a, rowImageUrl, bucket);
         let storageRemoved = false;
+        let storagePending = 0;
+        let protectedAsset = false;
+
         if (storagePath) {
-          const removeRes = await supabase.storage.from(bucket).remove([storagePath]);
-          if (removeRes.error) {
-            console.error('[business-images] storage remove failed', { storagePath, error: removeRes.error.message });
+          // Nunca remover arquivo que ainda seja a capa ou o logo do negócio.
+          protectedAsset = await isBusinessCoverOrLogoPath(supabase, rowBusinessId, storagePath, bucket);
+          if (protectedAsset) {
+            console.warn('[business-images] storage remove skipped (cover/logo)', { storagePath });
           } else {
-            storageRemoved = true;
+            const removeRes = await supabase.storage.from(bucket).remove([storagePath]);
+            if (removeRes.error) {
+              storagePending = 1;
+              // Sem PII: apenas caminho técnico e mensagem do provedor.
+              console.error('[business-images] storage remove failed', { storagePath, error: removeRes.error.message });
+            } else {
+              storageRemoved = true;
+            }
           }
         }
 
-        return json(res, 200, { success: true, data: { storageRemoved } });
+        return json(res, 200, { success: true, data: { storageRemoved, storagePending, protectedAsset } });
       }
 
       return methodNotAllowed(res);

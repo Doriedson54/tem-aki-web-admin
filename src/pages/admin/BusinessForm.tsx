@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import api from "../../services/api";
-import type { ApiResponse, Business, BusinessImage, Category, Subcategory } from "../../types";
+import type { ApiResponse, Business, Category, Subcategory } from "../../types";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
@@ -88,9 +88,6 @@ export function BusinessForm() {
     const [message, setMessage] = useState("");
     const [uploadingImage, setUploadingImage] = useState(false);
     const [uploadingLogo, setUploadingLogo] = useState(false);
-    const [galleryUploading, setGalleryUploading] = useState(false);
-    const [galleryLoading, setGalleryLoading] = useState(false);
-    const [galleryItems, setGalleryItems] = useState<BusinessImage[]>([]);
     const [geocoding, setGeocoding] = useState(false);
     const [geoMessage, setGeoMessage] = useState("");
     const [showMapPicker, setShowMapPicker] = useState(false);
@@ -159,21 +156,6 @@ export function BusinessForm() {
         })();
         return () => { cancelled = true; };
     }, [selectedCategory]);
-
-    useEffect(() => {
-        let cancelled = false;
-        (async () => {
-            if (!isEdit || !id) return;
-            setGalleryLoading(true);
-            try {
-                const resp = await api.get<ApiResponse<BusinessImage[]>>(`/business-images/${id}`);
-                if (!cancelled && resp.data.success) setGalleryItems(resp.data.data || []);
-            } finally {
-                if (!cancelled) setGalleryLoading(false);
-            }
-        })();
-        return () => { cancelled = true; };
-    }, [id, isEdit]);
 
     const update = (key: keyof FormState, value: string) => {
         setForm((prev) => ({ ...prev, [key]: value }));
@@ -264,52 +246,6 @@ export function BusinessForm() {
             setError("Falha ao enviar logo.");
         } finally {
             setUploadingLogo(false);
-        }
-    };
-
-    const onUploadGalleryFiles = async (files: FileList | null) => {
-        if (!files || !files.length) return;
-        if (!id) return;
-        setError("");
-        setGalleryUploading(true);
-        try {
-            const remainingSlots = Math.max(0, 10 - galleryItems.length);
-            const selected = Array.from(files).slice(0, remainingSlots);
-            for (const file of selected) {
-                if (file.size > 5 * 1024 * 1024) {
-                    setError("Uma das imagens excede 5MB.");
-                    break;
-                }
-                const url = await uploadFile(file, id);
-                const resp = await api.post(`/business-images/${id}`, { business_id: id, image_url: url, is_primary: false });
-                if (!resp.data?.success) {
-                    setError(resp.data?.message || "Falha ao salvar imagem.");
-                    break;
-                }
-            }
-            const reload = await api.get<ApiResponse<BusinessImage[]>>(`/business-images/${id}`);
-            if (reload.data.success) setGalleryItems(reload.data.data || []);
-        } catch {
-            setError("Falha ao enviar imagens.");
-        } finally {
-            setGalleryUploading(false);
-        }
-    };
-
-    const removeGalleryImage = async (imageId: number | string) => {
-        if (!id) return;
-        const ok = window.confirm("Excluir esta imagem?");
-        if (!ok) return;
-        setError("");
-        try {
-            const resp = await api.delete(`/business-images/${imageId}`);
-            if (!resp.data?.success) {
-                setError(resp.data?.message || "Falha ao excluir.");
-                return;
-            }
-            setGalleryItems((prev) => prev.filter((img) => String(img.id) !== String(imageId)));
-        } catch {
-            setError("Falha ao excluir.");
         }
     };
 
@@ -668,47 +604,6 @@ export function BusinessForm() {
                                             <option value="inactive">Inativo</option>
                                             <option value="pending">Pendente</option>
                                         </select>
-                                    </div>
-
-                                    <div className="space-y-space-3">
-                                        <div className="text-text-sm font-semibold text-text-secondary">Fotos de Galeria (até 10 imagens)</div>
-                                        <div className="rounded-radius-lg border border-dashed border-border-default bg-surface-subtle/40 p-space-4">
-                                            {!id ? (
-                                                <div className="text-text-sm text-text-secondary">Imagens da galeria serão carregadas após salvar o negócio.</div>
-                                            ) : (
-                                                <div className="space-y-space-4">
-                                                    <div className="space-y-1">
-                                                        <label className="text-text-sm font-semibold text-text-secondary">Upload de fotos</label>
-                                                        <Input type="file" accept="image/*" multiple onChange={(e) => onUploadGalleryFiles(e.target.files)} disabled={galleryUploading} />
-                                                        <div className="text-text-xs text-text-muted">Formatos: JPG, PNG, WebP. Tamanho máximo: 5MB cada.</div>
-                                                    </div>
-                                                    <div className="text-text-sm text-text-secondary">
-                                                        {galleryUploading ? "Enviando..." : galleryLoading ? "Carregando..." : `${galleryItems.length} / 10 imagens`}
-                                                    </div>
-
-                                                    {galleryItems.length ? (
-                                                        <div className="grid grid-cols-2 gap-space-3">
-                                                            {galleryItems.map((img) => (
-                                                                <div key={String(img.id)} className="rounded-radius-lg border border-border-subtle bg-surface-card p-space-2">
-                                                                    <img src={img.image_url} alt="" className="w-full rounded-radius-lg aspect-[4/3] object-cover bg-surface-subtle" />
-                                                                    <div className="mt-space-2 flex justify-end">
-                                                                        <button
-                                                                            className="text-status-error hover:underline font-semibold text-text-sm"
-                                                                            type="button"
-                                                                            onClick={() => removeGalleryImage(img.id)}
-                                                                        >
-                                                                            Excluir
-                                                                        </button>
-                                                                    </div>
-                                                                </div>
-                                                            ))}
-                                                        </div>
-                                                    ) : (
-                                                        <div className="text-text-secondary text-text-sm">Sem imagens.</div>
-                                                    )}
-                                                </div>
-                                            )}
-                                        </div>
                                     </div>
                                 </div>
                             </Card>

@@ -75,6 +75,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
   const [reviewError, setReviewError] = useState("");
   const [authorPublic, setAuthorPublic] = useState(false);
   const trackedViewRef = useRef<string | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
 
   const { user } = useAuth();
   const allowAccountFeatures = mode === "site";
@@ -114,6 +115,24 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
   const showNextImage = useCallback(() => {
     setImageViewerIndex((prev) => (prev + 1) % Math.max(imageUrls.length, 1));
   }, [imageUrls.length]);
+
+  const handleViewerTouchStart = useCallback((e: React.TouchEvent) => {
+    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+  }, []);
+
+  const handleViewerTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      const startX = touchStartXRef.current;
+      touchStartXRef.current = null;
+      if (startX == null || imageUrls.length < 2) return;
+      const endX = e.changedTouches[0]?.clientX ?? startX;
+      const delta = endX - startX;
+      if (Math.abs(delta) < 40) return;
+      if (delta < 0) showNextImage();
+      else showPrevImage();
+    },
+    [imageUrls.length, showNextImage, showPrevImage]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -779,7 +798,11 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
             >
               Fechar
             </button>
-            <div className="relative bg-black rounded-radius-2xl overflow-hidden">
+            <div
+              className="relative bg-black rounded-radius-2xl overflow-hidden"
+              onTouchStart={handleViewerTouchStart}
+              onTouchEnd={handleViewerTouchEnd}
+            >
               <img src={imageUrls[imageViewerIndex]} alt="Imagem" className="w-full max-h-[80vh] object-contain bg-black" />
               {imageUrls.length > 1 && (
                 <>
