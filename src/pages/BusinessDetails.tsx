@@ -644,7 +644,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                   <Button
                     type="submit"
                     disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}
-                    className="rounded-radius-xl px-space-8 py-space-3 shadow-lg"
+                    className="h-[52px] rounded-radius-xl px-space-8 text-text-base shadow-button-primary disabled:bg-surface-subtle disabled:text-text-secondary disabled:opacity-100 disabled:shadow-none"
                   >
                     {submittingReview ? "Enviando..." : "Enviar Avaliação"}
                   </Button>
@@ -665,7 +665,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                     type="button"
                     onClick={() => setReviewsOpen(true)}
                     disabled={!reviews.length}
-                    className="rounded-radius-xl px-space-6 py-space-3 shadow-lg"
+                    className="h-12 rounded-radius-xl px-space-6 text-text-base shadow-button-primary"
                   >
                     Ver todas as avaliações ({reviews.length})
                   </Button>
@@ -757,11 +757,11 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                       if (whatsappLink) registerEvent("whatsapp_click", { location: "sidebar_cta" });
                     }}
                   >
-                    <Button disabled={!whatsappLink} className="w-full h-12 bg-status-success border-none">
+                    <Button disabled={!whatsappLink} className="w-full h-[52px] rounded-radius-xl bg-status-success hover:bg-status-success-hover active:bg-status-success-active border-none text-text-base shadow-sm">
                       <MessageCircle className="h-5 w-5 mr-space-2" /> Mandar Mensagem
                     </Button>
                   </a>
-                  <Button variant="secondary" onClick={handleShare} className="w-full mt-space-3 h-11">
+                  <Button variant="secondary" onClick={handleShare} className="w-full mt-space-3 h-12 rounded-radius-xl">
                     <Share2 className="h-4 w-4 mr-space-2" /> Compartilhar
                   </Button>
                 </div>

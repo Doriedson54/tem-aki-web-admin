@@ -645,7 +645,7 @@ export function AppBusinessDetails() {
                       </div>
                     )}
 
-                    <Button type="submit" className="w-full h-12" disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}>
+                    <Button type="submit" className="w-full h-[52px] rounded-radius-xl text-text-base shadow-button-primary disabled:bg-surface-subtle disabled:text-text-secondary disabled:opacity-100 disabled:shadow-none" disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}>
                       {submittingReview ? "Enviando..." : "Enviar Avaliação"}
                     </Button>
                   </form>
@@ -664,7 +664,7 @@ export function AppBusinessDetails() {
                         type="button"
                         onClick={() => setReviewsOpen(true)}
                         disabled={!reviews.length}
-                        className="rounded-radius-xl"
+                        className="h-12 rounded-radius-xl px-space-6 text-text-base shadow-button-primary"
                       >
                         Ver todas as avaliações ({reviews.length})
                       </Button>
@@ -863,7 +863,7 @@ export function AppBusinessDetails() {
       )}
 
       <div
-        className="fixed bottom-0 left-0 right-0 z-[60] border-t border-border-subtle bg-surface-card/95 backdrop-blur md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-[60] border-t border-border-subtle bg-surface-card/95 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] backdrop-blur md:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
         <div className="container mx-auto px-space-4 py-space-3 grid grid-cols-2 gap-space-3">
@@ -873,13 +873,13 @@ export function AppBusinessDetails() {
               className="block"
               onClick={() => registerEvent("phone_click", { location: "bottom_cta" })}
             >
-              <Button className="w-full h-12 bg-[#B56422] hover:bg-[#9d561e] border-none">
+              <Button className="w-full h-[52px] rounded-radius-xl bg-action-primary hover:bg-action-primary-hover active:bg-action-primary-active border-none text-text-base shadow-button-primary">
                 <Phone className="h-5 w-5 mr-space-2" />
                 Ligar
               </Button>
             </a>
           ) : (
-            <Button disabled className="w-full h-12 bg-[#B56422] border-none">
+            <Button disabled className="w-full h-[52px] rounded-radius-xl bg-action-primary border-none text-text-base">
               <Phone className="h-5 w-5 mr-space-2" />
               Ligar
             </Button>
@@ -893,13 +893,13 @@ export function AppBusinessDetails() {
               className="block"
               onClick={() => registerEvent("whatsapp_click", { location: "bottom_cta" })}
             >
-              <Button className="w-full h-12 bg-status-success border-none">
+              <Button className="w-full h-[52px] rounded-radius-xl bg-status-success hover:bg-status-success-hover active:bg-status-success-active border-none text-text-base shadow-sm">
                 <MessageCircle className="h-5 w-5 mr-space-2" />
                 WhatsApp
               </Button>
             </a>
           ) : (
-            <Button disabled className="w-full h-12 bg-status-success border-none">
+            <Button disabled className="w-full h-[52px] rounded-radius-xl bg-status-success border-none text-text-base">
               <MessageCircle className="h-5 w-5 mr-space-2" />
               WhatsApp
             </Button>

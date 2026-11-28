@@ -24,6 +24,8 @@ export default {
                 "border-subtle": "var(--border-subtle)",
                 "border-focus": "var(--border-focus)",
                 "status-success": "var(--status-success)",
+                "status-success-hover": "var(--status-success-hover)",
+                "status-success-active": "var(--status-success-active)",
                 "status-warning": "var(--status-warning)",
                 "status-error": "var(--status-error)",
             },
