@@ -739,7 +739,7 @@ function AppRoutes() {
         <Route path="business/:id" element={<AppBusinessDetails />} />
       </Route>
 
-      <Route path="admin" element={<PrivateRoute><AdminLayout /></PrivateRoute>}>
+      <Route path="admin" element={<PrivateRoute role="admin"><AdminLayout /></PrivateRoute>}>
         <Route index element={<Dashboard />} />
         <Route path="statistics" element={<Statistics />} />
         <Route path="businesses" element={<BusinessList />} />

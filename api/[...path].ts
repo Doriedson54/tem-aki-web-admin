@@ -2,7 +2,7 @@ import Busboy from 'busboy';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { requireEnv } from '../server/env.js';
 import { json, methodNotAllowed, notFound, readJson } from '../server/http.js';
-import { getBearerToken, requireAuth, requireAuthFromToken, requireRole } from '../server/auth.js';
+import { getBearerToken, isAuthorizedAdminEmail, requireAuth, requireAuthFromToken, requireRole } from '../server/auth.js';
 import { getSupabaseAdmin, getSupabaseAnon } from '../server/supabase.js';
 import {
   aggregateEventMetrics,
@@ -1705,7 +1705,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           id: data.user.id,
           email: data.user.email,
           username: profile?.username || data.user.email?.split('@')[0] || 'user',
-          role: profile?.role || 'user',
+          role: profile?.role === 'admin' && !isAuthorizedAdminEmail(data.user.email) ? 'user' : profile?.role || 'user',
         };
 
         return json(res, 200, {
@@ -1767,7 +1767,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           id: userId,
           email: payload?.user?.email,
           username: profileRes.data?.username || payload?.user?.email?.split('@')[0] || 'user',
-          role: profileRes.data?.role || 'user',
+          role: profileRes.data?.role === 'admin' && !isAuthorizedAdminEmail(payload?.user?.email) ? 'user' : profileRes.data?.role || 'user',
         };
 
         return json(res, 200, {

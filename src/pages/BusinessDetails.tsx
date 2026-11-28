@@ -8,6 +8,7 @@ import type { Business, BusinessImage, Review } from "../types";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { MapComponent, type MapMarker } from "../components/MapComponent";
+import { ReviewsModal } from "../components/ReviewsModal";
 import { favoritesService } from "../services/favorites";
 import { trackBusinessEvent } from "../services/businessEvents";
 import { useAuth } from "../contexts/AuthContext";
@@ -30,13 +31,6 @@ function formatPhone(raw: string): string {
   if (normalized.length === 11) return `(${normalized.slice(0, 2)}) ${normalized.slice(2, 7)}-${normalized.slice(7)}`;
   if (normalized.length === 10) return `(${normalized.slice(0, 2)}) ${normalized.slice(2, 6)}-${normalized.slice(6)}`;
   return raw;
-}
-
-function safeDateLabel(value: unknown): string | null {
-  if (typeof value !== "string" || !value) return null;
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString("pt-BR");
 }
 
 function normalizeInstagramUrl(value: unknown): string | null {
@@ -73,6 +67,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
   const [submittingReview, setSubmittingReview] = useState(false);
   const [reviewFeedback, setReviewFeedback] = useState("");
   const [reviewError, setReviewError] = useState("");
+  const [reviewsOpen, setReviewsOpen] = useState(false);
   const [authorPublic, setAuthorPublic] = useState(false);
   const trackedViewRef = useRef<string | null>(null);
   const touchStartXRef = useRef<number | null>(null);
@@ -656,38 +651,34 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                 </form>
               </div>
 
-              <div className="space-y-space-4">
-                {reviews.length ? (
-                  reviews.map((r) => (
-                    <div key={r.id} className="bg-surface-card p-space-6 rounded-radius-2xl border border-border-subtle">
-                      <div className="flex items-start justify-between gap-space-4">
-                        <div className="min-w-0">
-                          <div className="font-bold text-text-primary">
-                            {r.author_name || r.user?.username || r.user?.name || "Cliente"}
-                          </div>
-                          <div className="flex items-center gap-space-2 mt-space-1">
-                            <div className="flex">
-                              {[1, 2, 3, 4, 5].map((s) => (
-                                <Star key={s} className={`h-4 w-4 ${s <= r.rating ? "text-status-warning fill-status-warning" : "text-text-muted"}`} />
-                              ))}
-                            </div>
-                            {safeDateLabel(r.created_at) && <span className="text-text-xs text-text-muted">{safeDateLabel(r.created_at)}</span>}
-                          </div>
-                        </div>
-                      </div>
-                      {r.content ? (
-                        <div className="mt-space-4 text-text-secondary whitespace-pre-line">{r.content}</div>
-                      ) : (
-                        <div className="mt-space-4 text-text-sm text-text-muted">Sem comentário adicional.</div>
-                      )}
+              <div className="bg-surface-card p-space-8 rounded-radius-2xl shadow-sm border border-border-subtle">
+                <div className="flex flex-col gap-space-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <div className="text-text-3xl font-bold text-text-primary leading-none">
+                      {reviews.length && typeof avgRating === "number" ? `${avgRating.toFixed(1)} estrelas` : "Sem avaliações"}
                     </div>
-                  ))
-                ) : (
-                  <div className="bg-surface-card p-space-8 rounded-radius-2xl border border-border-subtle text-text-secondary">
-                    Nenhuma avaliação aprovada ainda.
+                    <div className="mt-space-2 text-text-sm text-text-secondary">
+                      {reviews.length} {reviews.length === 1 ? "avaliação publicada" : "avaliações publicadas"}
+                    </div>
                   </div>
-                )}
+                  <Button
+                    type="button"
+                    onClick={() => setReviewsOpen(true)}
+                    disabled={!reviews.length}
+                    className="rounded-radius-xl px-space-6 py-space-3 shadow-lg"
+                  >
+                    Ver todas as avaliações ({reviews.length})
+                  </Button>
+                </div>
               </div>
+
+              <ReviewsModal
+                open={reviewsOpen}
+                onClose={() => setReviewsOpen(false)}
+                reviews={reviews}
+                average={reviews.length && typeof avgRating === "number" ? avgRating : null}
+                count={reviews.length}
+              />
             </section>
           </div>
 

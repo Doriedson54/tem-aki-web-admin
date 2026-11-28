@@ -12,6 +12,43 @@ type RequestWithHeaders = {
 
 type HttpError = Error & { statusCode?: number };
 
+/**
+ * Conta administrativa exclusiva.
+ *
+ * A autorização administrativa é decidida no servidor: apenas o e-mail
+ * autenticado e verificado pelo Supabase pode efetivar o papel `admin`.
+ * O valor padrão pode ser sobrescrito pela variável de ambiente `ADMIN_EMAIL`
+ * (configurada na Vercel). O e-mail não é segredo, então não há credencial
+ * embutida no código.
+ */
+const DEFAULT_ADMIN_EMAIL = 'dsdodo18@hotmail.com';
+
+export function normalizeEmail(email?: string | null): string {
+  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+}
+
+export function getAuthorizedAdminEmail(): string {
+  return normalizeEmail(process.env.ADMIN_EMAIL) || DEFAULT_ADMIN_EMAIL;
+}
+
+export function isAuthorizedAdminEmail(email?: string | null): boolean {
+  const normalized = normalizeEmail(email);
+  return normalized.length > 0 && normalized === getAuthorizedAdminEmail();
+}
+
+/**
+ * Resolve o papel efetivo do usuário.
+ *
+ * O papel `admin` só é concedido à conta autorizada (`ADMIN_EMAIL`). Qualquer
+ * outro perfil marcado como `admin` é rebaixado para `user`, de modo que a
+ * decisão nunca dependa de dados editáveis pelo próprio usuário.
+ */
+function resolveEffectiveRole(profileRole: string | null | undefined, email?: string | null): string {
+  const role = profileRole || 'user';
+  if (role === 'admin' && !isAuthorizedAdminEmail(email)) return 'user';
+  return role;
+}
+
 export function getBearerToken(req: RequestWithHeaders): string | null {
   const header = req.headers?.authorization || req.headers?.Authorization;
   if (!header || typeof header !== 'string') return null;
@@ -39,9 +76,7 @@ export async function requireAuthFromToken(token: string | null): Promise<AuthUs
   const supabaseAdmin = getSupabaseAdmin();
   const profileRes = await supabaseAdmin.from('profiles').select('role').eq('id', user.id).maybeSingle();
 
-  if (!profileRes.error && profileRes.data?.role) {
-    user.role = profileRes.data.role;
-  }
+  user.role = resolveEffectiveRole(!profileRes.error ? profileRes.data?.role : null, user.email);
 
   return user;
 }
