@@ -47,6 +47,9 @@ export default {
                 "shadow-card": "var(--shadow-card)",
                 "shadow-card-hover": "var(--shadow-card-hover)",
                 "shadow-button-primary": "var(--shadow-button-primary)",
+                "soft-3d": "var(--shadow-soft-3d)",
+                "soft-3d-hover": "var(--shadow-soft-3d-hover)",
+                "soft-3d-active": "var(--shadow-soft-3d-active)",
             },
             borderRadius: {
                 "radius-sm": "var(--radius-sm)",

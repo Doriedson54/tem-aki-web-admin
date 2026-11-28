@@ -645,7 +645,7 @@ export function AppBusinessDetails() {
                       </div>
                     )}
 
-                    <Button type="submit" className="w-full h-[52px] rounded-radius-xl text-text-base shadow-button-primary disabled:bg-surface-subtle disabled:text-text-secondary disabled:opacity-100 disabled:shadow-none" disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}>
+                    <Button type="submit" className="w-full h-[52px] rounded-radius-xl text-[16px] border-none bg-action-primary bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-action-primary-hover hover:shadow-soft-3d-hover active:bg-action-primary-active active:shadow-soft-3d-active active:translate-y-px disabled:bg-none disabled:bg-surface-subtle disabled:text-text-secondary disabled:opacity-100 disabled:shadow-none" disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}>
                       {submittingReview ? "Enviando..." : "Enviar Avaliação"}
                     </Button>
                   </form>
@@ -664,7 +664,7 @@ export function AppBusinessDetails() {
                         type="button"
                         onClick={() => setReviewsOpen(true)}
                         disabled={!reviews.length}
-                        className="h-12 rounded-radius-xl px-space-6 text-text-base shadow-button-primary"
+                        className="h-12 rounded-radius-xl px-space-6 text-[16px] border-none bg-action-primary bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-action-primary-hover hover:shadow-soft-3d-hover active:bg-action-primary-active active:shadow-soft-3d-active active:translate-y-px"
                       >
                         Ver todas as avaliações ({reviews.length})
                       </Button>
@@ -873,13 +873,13 @@ export function AppBusinessDetails() {
               className="block"
               onClick={() => registerEvent("phone_click", { location: "bottom_cta" })}
             >
-              <Button className="w-full h-[52px] rounded-radius-xl bg-action-primary hover:bg-action-primary-hover active:bg-action-primary-active border-none text-text-base shadow-button-primary">
+              <Button className="w-full h-[52px] text-[17px] rounded-radius-xl border-none bg-action-primary bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-action-primary-hover hover:shadow-soft-3d-hover active:bg-action-primary-active active:shadow-soft-3d-active active:translate-y-px">
                 <Phone className="h-5 w-5 mr-space-2" />
                 Ligar
               </Button>
             </a>
           ) : (
-            <Button disabled className="w-full h-[52px] rounded-radius-xl bg-action-primary border-none text-text-base">
+            <Button disabled className="w-full h-[52px] text-[17px] rounded-radius-xl bg-action-primary border-none font-semibold text-text-on-brand">
               <Phone className="h-5 w-5 mr-space-2" />
               Ligar
             </Button>
@@ -893,13 +893,13 @@ export function AppBusinessDetails() {
               className="block"
               onClick={() => registerEvent("whatsapp_click", { location: "bottom_cta" })}
             >
-              <Button className="w-full h-[52px] rounded-radius-xl bg-status-success hover:bg-status-success-hover active:bg-status-success-active border-none text-text-base shadow-sm">
+              <Button className="w-full h-[52px] text-[17px] rounded-radius-xl border-none bg-status-success bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-status-success-hover hover:shadow-soft-3d-hover active:bg-status-success-active active:shadow-soft-3d-active active:translate-y-px">
                 <MessageCircle className="h-5 w-5 mr-space-2" />
                 WhatsApp
               </Button>
             </a>
           ) : (
-            <Button disabled className="w-full h-[52px] rounded-radius-xl bg-status-success border-none text-text-base">
+            <Button disabled className="w-full h-[52px] text-[17px] rounded-radius-xl bg-status-success border-none font-semibold text-text-on-brand">
               <MessageCircle className="h-5 w-5 mr-space-2" />
               WhatsApp
             </Button>

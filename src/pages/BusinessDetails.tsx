@@ -644,7 +644,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                   <Button
                     type="submit"
                     disabled={submittingReview || rating < 1 || !authorName.trim() || !authorPublic}
-                    className="h-[52px] rounded-radius-xl px-space-8 text-text-base shadow-button-primary disabled:bg-surface-subtle disabled:text-text-secondary disabled:opacity-100 disabled:shadow-none"
+                    className="h-[52px] rounded-radius-xl px-space-8 text-[16px] border-none bg-action-primary bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-action-primary-hover hover:shadow-soft-3d-hover active:bg-action-primary-active active:shadow-soft-3d-active active:translate-y-px disabled:bg-none disabled:bg-surface-subtle disabled:text-text-secondary disabled:opacity-100 disabled:shadow-none"
                   >
                     {submittingReview ? "Enviando..." : "Enviar Avaliação"}
                   </Button>
@@ -665,7 +665,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                     type="button"
                     onClick={() => setReviewsOpen(true)}
                     disabled={!reviews.length}
-                    className="h-12 rounded-radius-xl px-space-6 text-text-base shadow-button-primary"
+                    className="h-12 rounded-radius-xl px-space-6 text-[16px] border-none bg-action-primary bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-action-primary-hover hover:shadow-soft-3d-hover active:bg-action-primary-active active:shadow-soft-3d-active active:translate-y-px"
                   >
                     Ver todas as avaliações ({reviews.length})
                   </Button>
@@ -757,7 +757,7 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
                       if (whatsappLink) registerEvent("whatsapp_click", { location: "sidebar_cta" });
                     }}
                   >
-                    <Button disabled={!whatsappLink} className="w-full h-[52px] rounded-radius-xl bg-status-success hover:bg-status-success-hover active:bg-status-success-active border-none text-text-base shadow-sm">
+                    <Button disabled={!whatsappLink} className="w-full h-[52px] text-[17px] rounded-radius-xl border-none bg-status-success bg-[linear-gradient(to_bottom,rgba(255,255,255,0.12),rgba(255,255,255,0))] font-semibold text-text-on-brand shadow-soft-3d transition duration-150 hover:bg-status-success-hover hover:shadow-soft-3d-hover active:bg-status-success-active active:shadow-soft-3d-active active:translate-y-px">
                       <MessageCircle className="h-5 w-5 mr-space-2" /> Mandar Mensagem
                     </Button>
                   </a>

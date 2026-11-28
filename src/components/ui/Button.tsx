@@ -22,7 +22,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
                             variant === "strong",
                         "hover:bg-surface-subtle text-text-primary": variant === "ghost",
                         "h-8 px-3 text-text-xs": size === "sm",
-                        "h-10 px-4 py-2 text-text-base": size === "md",
+                        "h-10 px-4 py-2 text-[length:var(--text-base)]": size === "md",
                         "h-12 px-8 text-text-lg": size === "lg",
                     },
                     className
