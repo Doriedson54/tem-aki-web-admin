@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import api from "../services/api";
+import { SESSION_VERSION, SESSION_VERSION_KEY, isStaleStoredSession } from "./session";
 
 interface User {
     id: string;
@@ -26,6 +27,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     useEffect(() => {
         const loadStorageData = () => {
+            if (isStaleStoredSession(localStorage.getItem(SESSION_VERSION_KEY))) {
+                // Sessões criadas antes da correção do papel administrativo podem
+                // manter um `role` incorreto. Descartá-las força novo login, que
+                // revalida o papel no servidor.
+                localStorage.removeItem("tem-aki-token");
+                localStorage.removeItem("tem-aki-user");
+                localStorage.setItem(SESSION_VERSION_KEY, SESSION_VERSION);
+                setLoading(false);
+                return;
+            }
+
             const storedUser = localStorage.getItem("tem-aki-user");
             const storedToken = localStorage.getItem("tem-aki-token");
 
@@ -42,6 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const login = (token: string, userData: User) => {
         localStorage.setItem("tem-aki-token", token);
         localStorage.setItem("tem-aki-user", JSON.stringify(userData));
+        localStorage.setItem(SESSION_VERSION_KEY, SESSION_VERSION);
         api.defaults.headers.common["Authorization"] = `Bearer ${token}`;
         setUser(userData);
     };

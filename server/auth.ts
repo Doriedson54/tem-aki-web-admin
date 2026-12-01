@@ -43,7 +43,7 @@ export function isAuthorizedAdminEmail(email?: string | null): boolean {
  * outro perfil marcado como `admin` é rebaixado para `user`, de modo que a
  * decisão nunca dependa de dados editáveis pelo próprio usuário.
  */
-function resolveEffectiveRole(profileRole: string | null | undefined, email?: string | null): string {
+export function resolveEffectiveRole(profileRole: string | null | undefined, email?: string | null): string {
   const role = profileRole || 'user';
   if (role === 'admin' && !isAuthorizedAdminEmail(email)) return 'user';
   return role;

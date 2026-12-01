@@ -2,7 +2,7 @@ import Busboy from 'busboy';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { requireEnv } from '../server/env.js';
 import { json, methodNotAllowed, notFound, readJson } from '../server/http.js';
-import { getBearerToken, isAuthorizedAdminEmail, requireAuth, requireAuthFromToken, requireRole } from '../server/auth.js';
+import { getBearerToken, requireAuth, requireAuthFromToken, requireRole, resolveEffectiveRole } from '../server/auth.js';
 import { getSupabaseAdmin, getSupabaseAnon } from '../server/supabase.js';
 import {
   aggregateEventMetrics,
@@ -1189,17 +1189,47 @@ async function isBusinessCoverOrLogoPath(
   return storagePath === coverPath || storagePath === logoPath;
 }
 
-function isMissingColumnError(error: unknown, columnName: string): boolean {
+export function isMissingColumnError(error: unknown, columnName: string): boolean {
   const message = typeof (error as { message?: unknown })?.message === 'string' ? (error as { message: string }).message : '';
   if (!message) return false;
   const msg = message.toLowerCase();
   const col = columnName.toLowerCase();
+  const escapedCol = col.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
   if (msg.includes(`column "${col}" does not exist`)) return true;
   if (msg.includes(`could not find the '${col}' column`)) return true;
   if (msg.includes(`could not find the "${col}" column`)) return true;
   if (msg.includes('schema cache') && msg.includes('could not find') && msg.includes(col)) return true;
+
+  // PostgREST devolve a coluna qualificada, sem aspas: "column <[schema.]tabela>.<coluna> does not exist".
+  // O regex exige o token exato da coluna antes de "does not exist" para não confundir nomes parecidos.
+  const qualifiedMissingColumn = new RegExp(`column\\s+(?:[\\w"]+\\s*\\.\\s*)*"?${escapedCol}"?\\s+does not exist`);
+  if (qualifiedMissingColumn.test(msg)) return true;
+
   return false;
+}
+
+type ProfileRow = { role?: string | null; username?: string | null; status?: string | null };
+type ProfileQueryResult = { data: ProfileRow | null; error: unknown };
+
+/**
+ * Resolve o perfil do usuário no login tolerando a ausência da coluna `status`
+ * em bases legadas. A consulta principal inclui `status`; se o erro indicar
+ * especificamente que a coluna não existe, a consulta é refeita sem ela.
+ * Qualquer outra falha é propagada como erro (o login não é concluído).
+ */
+export async function resolveLoginProfile(
+  fullResult: ProfileQueryResult,
+  fetchLegacyProfile: () => PromiseLike<ProfileQueryResult>,
+): Promise<{ profile: ProfileRow | null; error: unknown }> {
+  if (!fullResult.error) {
+    return { profile: fullResult.data ?? null, error: null };
+  }
+  if (isMissingColumnError(fullResult.error, 'status')) {
+    const legacy = await fetchLegacyProfile();
+    return { profile: legacy.data ?? null, error: legacy.error ?? null };
+  }
+  return { profile: null, error: fullResult.error };
 }
 
 function findMissingColumns(error: unknown, columns: string[]): string[] {
@@ -1692,10 +1722,13 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
         const supabaseAdmin = getSupabaseAdmin();
         const profileResFull = await supabaseAdmin.from('profiles').select('role, username, status').eq('id', data.user.id).maybeSingle();
-        let profile: { role?: string | null; username?: string | null; status?: string | null } | null = profileResFull.data ?? null;
-        if (profileResFull.error && isMissingColumnError(profileResFull.error, 'status')) {
-          const profileResLegacy = await supabaseAdmin.from('profiles').select('role, username').eq('id', data.user.id).maybeSingle();
-          profile = profileResLegacy.data ?? null;
+        const { profile, error: profileError } = await resolveLoginProfile(
+          profileResFull,
+          () => supabaseAdmin.from('profiles').select('role, username').eq('id', data.user.id).maybeSingle(),
+        );
+
+        if (profileError) {
+          return json(res, 500, { success: false, message: 'Não foi possível carregar o perfil do usuário.' });
         }
         if (profile?.status && profile.status !== 'active') {
           return json(res, 403, { success: false, message: 'Conta suspensa ou encerrada. Procure o canal de privacidade para regularizar.' });
@@ -1705,7 +1738,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           id: data.user.id,
           email: data.user.email,
           username: profile?.username || data.user.email?.split('@')[0] || 'user',
-          role: profile?.role === 'admin' && !isAuthorizedAdminEmail(data.user.email) ? 'user' : profile?.role || 'user',
+          role: resolveEffectiveRole(profile?.role, data.user.email),
         };
 
         return json(res, 200, {
@@ -1767,7 +1800,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           id: userId,
           email: payload?.user?.email,
           username: profileRes.data?.username || payload?.user?.email?.split('@')[0] || 'user',
-          role: profileRes.data?.role === 'admin' && !isAuthorizedAdminEmail(payload?.user?.email) ? 'user' : profileRes.data?.role || 'user',
+          role: resolveEffectiveRole(profileRes.data?.role, payload?.user?.email),
         };
 
         return json(res, 200, {
