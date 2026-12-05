@@ -20,7 +20,11 @@ import { SubcategoryList } from "./pages/admin/SubcategoryList";
 import { ReviewList } from "./pages/admin/ReviewList";
 import { Statistics } from "./pages/admin/Statistics";
 import { BusinessForm } from "./pages/admin/BusinessForm";
+import { BillingLinks } from "./pages/admin/BillingLinks";
+import { BillingManagement } from "./pages/admin/BillingManagement";
 import { SharedReport } from "./pages/SharedReport";
+import { BillingEntry } from "./pages/billing/BillingEntry";
+import { BillingAssociate } from "./pages/billing/BillingAssociate";
 import { MyFavorites } from "./pages/MyFavorites";
 import { Profile } from "./pages/Profile";
 import { Geolocation } from "./pages/Geolocation";
@@ -725,6 +729,9 @@ function AppRoutes() {
 
       <Route path="relatorio-compartilhado/:token" element={<SharedReport />} />
 
+      <Route path="financeiro/:token" element={<BillingEntry />} />
+      <Route path="financeiro" element={<BillingAssociate />} />
+
       <Route path="app" element={<UserAppLayout />}>
         <Route index element={<AppHome />} />
         <Route path="categorias" element={<Navigate to="/app#categorias" replace />} />
@@ -749,6 +756,8 @@ function AppRoutes() {
         <Route path="categories" element={<CategoryList />} />
         <Route path="subcategories" element={<SubcategoryList />} />
         <Route path="reviews" element={<ReviewList />} />
+        <Route path="billing" element={<BillingManagement />} />
+        <Route path="billing-links" element={<BillingLinks />} />
       </Route>
     </Routes>
   );

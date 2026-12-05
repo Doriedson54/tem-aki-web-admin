@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import axios from "axios";
 import { useLocation, useNavigate, useParams, Link } from "react-router-dom";
-import { ArrowLeft, CheckCircle2, Clock, Facebook, Globe, Instagram, MapPin, MessageCircle, Phone, Share2, Star } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, Facebook, Globe, Instagram, MapPin, MessageCircle, Phone, Share2, Star, Wallet } from "lucide-react";
 import { Heart } from "lucide-react";
 import api from "../services/api";
 import type { Business, BusinessImage, Review } from "../types";
@@ -432,6 +432,17 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
               </div>
             </div>
             <div className="flex gap-space-3 w-full md:w-auto">
+              {allowAccountFeatures && (
+                <Link to="/financeiro" aria-label="Acesso financeiro do associado" className="flex-1 md:flex-none">
+                  <Button
+                    variant="secondary"
+                    className="w-full bg-white/10 hover:bg-white/20 text-white border-white/20 backdrop-blur-md"
+                  >
+                    <Wallet className="h-space-4 w-space-4 md:mr-space-2" />
+                    <span className="hidden md:inline">Financeiro</span>
+                  </Button>
+                </Link>
+              )}
               {allowAccountFeatures && (
                 <Button
                   variant="secondary"

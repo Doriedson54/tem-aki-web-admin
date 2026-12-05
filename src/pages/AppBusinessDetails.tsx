@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, ChevronLeft, ChevronRight, Clock, Globe, Heart, Instagram, MapPin, MessageCircle, Phone, Share2, Star, X } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Clock, Globe, Heart, Instagram, MapPin, MessageCircle, Phone, Share2, Star, Wallet, X } from "lucide-react";
 import api from "../services/api";
 import type { Business, BusinessImage, Review } from "../types";
 import { Button } from "../components/ui/Button";
@@ -396,6 +396,13 @@ export function AppBusinessDetails() {
             <span className="text-text-sm">Voltar</span>
           </Link>
           <div className="flex items-center gap-space-2">
+            <Link
+              to="/financeiro"
+              aria-label="Acesso financeiro do associado"
+              className="h-11 w-11 rounded-full border border-border-subtle bg-white text-text-secondary inline-flex items-center justify-center shadow-sm"
+            >
+              <Wallet className="h-5 w-5" />
+            </Link>
             <button
               type="button"
               onClick={handleToggleFavorite}

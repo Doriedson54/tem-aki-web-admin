@@ -23,6 +23,68 @@ import {
   type ShareMetricKey,
 } from '../server/statistics.js';
 import { rankBusinessesBySearch, foldForSearch, SEARCH_CANDIDATE_LIMIT } from '../server/search.js';
+import {
+  applyBillingNoStoreHeaders,
+  billingRateLimitKeyHash,
+  billingSessionAbsExpiry,
+  billingSessionMatchesLink,
+  BILLING_ACCESS_BLOCK_MS,
+  BILLING_ACCESS_MAX_ATTEMPTS,
+  BILLING_ACCESS_RATE_LIMIT_SCOPE,
+  BILLING_ACCESS_WINDOW_MS,
+  BILLING_AUDIT_ACTIONS,
+  BILLING_LINK_LIST_LIMIT,
+  BILLING_MONTHLY_AMOUNT_CENTS,
+  BILLING_DUE_DAY,
+  BILLING_TOLERANCE_DAYS,
+  BILLING_SUSPENSION_DAY,
+  BILLING_SESSION_ABSOLUTE_MS,
+  BILLING_SUSPENSION_LIFECYCLE_REASON,
+  buildBillingGenerationPreview,
+  buildBillingReport,
+  buildBusinessReactivationAudit,
+  buildBusinessSuspensionAudit,
+  buildDelinquencyRunAudit,
+  buildInvoiceGenerationAudit,
+  buildPixBrCode,
+  clearBillingCookie,
+  dueDateForCompetence,
+  effectiveInvoiceStatus,
+  evaluateBillingRateLimit,
+  evaluateBusinessDelinquency,
+  evaluateBusinessReactivation,
+  evaluatePaymentConfirmation,
+  extractBillingCronSecret,
+  firstHeaderValue,
+  fortalezaDateString,
+  generateBillingToken,
+  getForwardedClientIp,
+  getRequestUserAgent,
+  hashBillingIdentifier,
+  hashBillingToken,
+  isBillingDelinquencyCronEnabled,
+  isBillingInvoiceStatus,
+  isBillingLinkUsable,
+  isBillingSessionActive,
+  isChargeableCompetence,
+  isInvoiceSuspensionEligible,
+  isSameOriginBillingRequest,
+  isValidBillingToken,
+  isValidCompetence,
+  readBillingCookie,
+  serializeBillingCookie,
+  shouldTouchBillingSession,
+  validateBillingPixConfig,
+  verifyBillingCronSecret,
+  type BillingAuditEntry,
+  type BillingChargeableInvoice,
+  type BillingDelinquencyBusiness,
+  type BillingDelinquencyOrigin,
+  type BillingDelinquencyRunSummary,
+  type BillingEligibilityBusiness,
+  type BillingReactivationBusiness,
+  type BillingReactivationResult,
+} from '../server/billing.js';
 
 export const config = {
   api: {
@@ -1279,6 +1341,26 @@ function supabaseErrorResponse(error: unknown) {
         message;
 
   return { status, body: { success: false, message: userMessage, error: { code, message, details, hint } } };
+}
+
+/** Mapeia o SQLSTATE da funcao transacional de confirmacao para HTTP controlado. */
+function mapBillingConfirmationError(code: string): { status: number; message: string } {
+  switch (code) {
+    case '42883':
+      return { status: 503, message: 'Confirmação transacional indisponível: a Migration 07 não está aplicada no banco.' };
+    case 'P0002':
+      return { status: 404, message: 'Mensalidade não encontrada.' };
+    case '23505':
+      return { status: 409, message: 'Esta mensalidade já foi confirmada.' };
+    case 'P0001':
+      return { status: 409, message: 'A mensalidade não está em situação que permita confirmação.' };
+    case '22023':
+      return { status: 400, message: 'Dados de confirmação inválidos.' };
+    case '42501':
+      return { status: 403, message: 'Acesso negado por políticas de segurança.' };
+    default:
+      return { status: 500, message: 'Não foi possível confirmar o pagamento.' };
+  }
 }
 
 async function parseMultipart(req: ApiRequest): Promise<{ fields: Record<string, string>; file: { filename: string; mimeType: string; buffer: Buffer } }> {
@@ -3185,6 +3267,1336 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         if (!data) return json(res, 404, { success: false, message: 'Link não encontrado ou já revogado.' });
 
         return json(res, 200, { success: true, data: { id: (data as { id?: string }).id || a, revoked: true } });
+      }
+
+      return methodNotAllowed(res);
+    }
+
+    if (resource === 'billing') {
+      const supabase = getSupabaseAdmin();
+      applyBillingNoStoreHeaders(res);
+
+      const now = new Date();
+      const billingPathSegments = getPathSegments(req);
+      const genericLinkError = { success: false, message: 'Link inválido, expirado ou revogado.' };
+      const readCookieHeader = () => firstHeaderValue(req.headers as Record<string, string | string[] | undefined>, 'cookie');
+
+      const recordBillingAudit = async (entry: BillingAuditEntry) => {
+        try {
+          await supabase.from('billing_audit_log').insert([
+            {
+              entity: entry.entity,
+              entity_id: entry.entityId ?? null,
+              action: entry.action,
+              actor_id: entry.actorId ?? null,
+              before: entry.before ?? null,
+              after: entry.after ?? null,
+              reason: entry.reason ?? null,
+            },
+          ]);
+        } catch {
+          // Auditoria e best-effort: nunca expoe detalhes nem interrompe a operacao.
+          console.error('[billing] audit insert failed', { action: entry.action, entity: entry.entity });
+        }
+      };
+
+      // ---------------------------------------------------------------------
+      // FASE 4.3 — Rotina de inadimplência (suspensão e reativação financeiras)
+      //
+      // Centralizada e idempotente: identifica empresas com débito vencido fora
+      // da tolerância (a partir do dia 21, fuso America/Fortaleza) e que ainda
+      // NÃO estejam suspensas financeiramente, além de empresas suspensas que já
+      // não possuem débito e podem ser reativadas. As gravações usam atualização
+      // condicional (uma única instrução atômica por empresa), o que impede
+      // duplicidade sob concorrência sem exigir bloqueio global.
+      // ---------------------------------------------------------------------
+      const DELINQUENCY_BUSINESS_SELECT =
+        'id, name, status, lifecycle_state, lifecycle_reason, billing_suspended_at, billing_suspension_reason, billing_prev_status, billing_prev_lifecycle_state, billing_prev_lifecycle_reason, created_at';
+
+      type DelinquencyBusinessRow = BillingDelinquencyBusiness &
+        BillingReactivationBusiness & { name?: string | null };
+
+      type DelinquencyPlan = {
+        scannedBusinesses: number;
+        toSuspend: Array<{ business: DelinquencyBusinessRow; competences: string[] }>;
+        toReactivate: Array<{ business: DelinquencyBusinessRow; restore: BillingReactivationResult }>;
+      };
+
+      const loadDelinquencyPlan = async (
+        reference: Date,
+      ): Promise<{ plan: DelinquencyPlan | null; error: unknown }> => {
+        const [businessesRes, invoicesRes] = await Promise.all([
+          supabase.from('businesses').select(DELINQUENCY_BUSINESS_SELECT).order('created_at', { ascending: true }).limit(5000),
+          supabase.from('business_invoices').select('id, business_id, competence, status, due_date').in('status', ['open', 'overdue']),
+        ]);
+
+        if (businessesRes.error) return { plan: null, error: businessesRes.error };
+        if (invoicesRes.error) return { plan: null, error: invoicesRes.error };
+
+        const invoicesByBusiness = new Map<string, BillingChargeableInvoice[]>();
+        for (const raw of invoicesRes.data || []) {
+          const row = raw as { business_id?: string } & BillingChargeableInvoice;
+          if (typeof row.business_id !== 'string') continue;
+          const existing = invoicesByBusiness.get(row.business_id);
+          if (existing) existing.push(row);
+          else invoicesByBusiness.set(row.business_id, [row]);
+        }
+
+        const businesses = (businessesRes.data || []) as DelinquencyBusinessRow[];
+        const toSuspend: DelinquencyPlan['toSuspend'] = [];
+        const toReactivate: DelinquencyPlan['toReactivate'] = [];
+
+        for (const business of businesses) {
+          const invoices = invoicesByBusiness.get(business.id || '') || [];
+          const delinquency = evaluateBusinessDelinquency(business, invoices, reference);
+          if (delinquency.shouldSuspend) {
+            toSuspend.push({ business, competences: delinquency.delinquentCompetences });
+          }
+          const reactivation = evaluateBusinessReactivation(business, invoices, reference);
+          if (reactivation.shouldReactivate) {
+            toReactivate.push({ business, restore: reactivation });
+          }
+        }
+
+        return { plan: { scannedBusinesses: businesses.length, toSuspend, toReactivate }, error: null };
+      };
+
+      const applyDelinquencySuspensions = async (
+        items: DelinquencyPlan['toSuspend'],
+        origin: BillingDelinquencyOrigin,
+        actorId: string | null,
+        reference: Date,
+      ): Promise<{ applied: BillingDelinquencyRunSummary['suspended']; errors: number }> => {
+        const suspendedAt = reference.toISOString();
+        const applied: BillingDelinquencyRunSummary['suspended'] = [];
+        let errors = 0;
+
+        for (const item of items) {
+          const business = item.business;
+          if (typeof business.id !== 'string' || !business.id) continue;
+
+          const patch = {
+            status: 'inactive',
+            lifecycle_state: 'suspended',
+            lifecycle_updated_at: suspendedAt,
+            lifecycle_reason: BILLING_SUSPENSION_LIFECYCLE_REASON,
+            billing_suspended_at: suspendedAt,
+            billing_suspension_reason: `Inadimplência da taxa de manutenção (competência ${item.competences.join(', ')}).`,
+            billing_prev_status: business.status ?? null,
+            billing_prev_lifecycle_state: business.lifecycle_state ?? null,
+            billing_prev_lifecycle_reason: business.lifecycle_reason ?? null,
+          };
+
+          // Condição de guarda: só suspende quem ainda está ativo e sem suspensão
+          // financeira. Duas execuções simultâneas não produzem efeito duplicado.
+          const { data, error } = await supabase
+            .from('businesses')
+            .update(patch)
+            .eq('id', business.id)
+            .is('billing_suspended_at', null)
+            .eq('status', 'active')
+            .eq('lifecycle_state', 'active')
+            .select('id')
+            .maybeSingle();
+
+          if (error) {
+            errors += 1;
+            console.error('[billing] delinquency suspension failed', { businessId: business.id, error: normalizeSupabaseError(error) });
+            continue;
+          }
+          if (!data) continue;
+
+          await recordBillingAudit(
+            buildBusinessSuspensionAudit(business.id, business.name ?? null, item.competences, origin, actorId, suspendedAt, {
+              status: business.status,
+              lifecycle_state: business.lifecycle_state,
+            }),
+          );
+          applied.push({ id: business.id, name: business.name ?? null, competences: item.competences });
+        }
+
+        return { applied, errors };
+      };
+
+      const applyDelinquencyReactivations = async (
+        items: DelinquencyPlan['toReactivate'],
+        origin: BillingDelinquencyOrigin,
+        actorId: string | null,
+        reference: Date,
+      ): Promise<{ applied: Array<{ id: string; name: string | null }>; errors: number }> => {
+        const reactivatedAt = reference.toISOString();
+        const applied: Array<{ id: string; name: string | null }> = [];
+        let errors = 0;
+
+        for (const item of items) {
+          const business = item.business;
+          if (typeof business.id !== 'string' || !business.id) continue;
+
+          const patch = {
+            status: item.restore.restoreStatus,
+            lifecycle_state: item.restore.restoreLifecycleState,
+            lifecycle_updated_at: reactivatedAt,
+            lifecycle_reason: item.restore.restoreLifecycleReason,
+            billing_suspended_at: null,
+            billing_suspension_reason: null,
+            billing_prev_status: null,
+            billing_prev_lifecycle_state: null,
+            billing_prev_lifecycle_reason: null,
+          };
+
+          const { data, error } = await supabase
+            .from('businesses')
+            .update(patch)
+            .eq('id', business.id)
+            .not('billing_suspended_at', 'is', null)
+            .select('id')
+            .maybeSingle();
+
+          if (error) {
+            errors += 1;
+            console.error('[billing] delinquency reactivation failed', { businessId: business.id, error: normalizeSupabaseError(error) });
+            continue;
+          }
+          if (!data) continue;
+
+          await recordBillingAudit(
+            buildBusinessReactivationAudit(business.id, business.name ?? null, origin, actorId, reactivatedAt, {
+              status: item.restore.restoreStatus,
+              lifecycleState: item.restore.restoreLifecycleState,
+            }),
+          );
+          applied.push({ id: business.id, name: business.name ?? null });
+        }
+
+        return { applied, errors };
+      };
+
+      const runBillingDelinquency = async (
+        origin: BillingDelinquencyOrigin,
+        actorId: string | null,
+      ): Promise<{ summary: BillingDelinquencyRunSummary | null; error: unknown }> => {
+        const reference = new Date();
+        const { plan, error } = await loadDelinquencyPlan(reference);
+        if (error || !plan) return { summary: null, error: error || new Error('Falha ao carregar dados de inadimplência.') };
+
+        const suspensionOutcome = await applyDelinquencySuspensions(plan.toSuspend, origin, actorId, reference);
+        const reactivationOutcome = await applyDelinquencyReactivations(plan.toReactivate, origin, actorId, reference);
+
+        const summary: BillingDelinquencyRunSummary = {
+          origin,
+          scannedBusinesses: plan.scannedBusinesses,
+          suspended: suspensionOutcome.applied,
+          reactivated: reactivationOutcome.applied,
+          errors: suspensionOutcome.errors + reactivationOutcome.errors,
+          executedAt: reference.toISOString(),
+        };
+
+        await recordBillingAudit(buildDelinquencyRunAudit(summary, actorId));
+        return { summary, error: null };
+      };
+
+      /**
+       * Reativação integrada à confirmação de pagamento (§6). Nunca interrompe a
+       * confirmação transacional já efetivada: se falhar, apenas registra e
+       * mantém a empresa suspensa (a próxima execução da rotina reconcilia).
+       */
+      const reactivateBusinessAfterPayment = async (
+        businessId: string,
+        actorId: string | null,
+      ): Promise<{ reactivated: boolean; reason: string }> => {
+        try {
+          const reference = new Date();
+          const [businessRes, invoicesRes] = await Promise.all([
+            supabase.from('businesses').select(DELINQUENCY_BUSINESS_SELECT).eq('id', businessId).maybeSingle(),
+            supabase
+              .from('business_invoices')
+              .select('id, business_id, competence, status, due_date')
+              .eq('business_id', businessId)
+              .in('status', ['open', 'overdue']),
+          ]);
+
+          if (businessRes.error || !businessRes.data) {
+            return { reactivated: false, reason: 'business_unavailable' };
+          }
+
+          const business = businessRes.data as DelinquencyBusinessRow;
+          if (!business.billing_suspended_at) {
+            return { reactivated: false, reason: 'not_financially_suspended' };
+          }
+
+          const decision = evaluateBusinessReactivation(
+            business,
+            (invoicesRes.data || []) as BillingChargeableInvoice[],
+            reference,
+          );
+          if (!decision.shouldReactivate) {
+            return { reactivated: false, reason: decision.reason };
+          }
+
+          const outcome = await applyDelinquencyReactivations([{ business, restore: decision }], 'manual', actorId, reference);
+          return { reactivated: outcome.applied.length > 0, reason: outcome.applied.length > 0 ? 'ok' : 'not_applied' };
+        } catch (err) {
+          console.error('[billing] reactivation after payment failed', { businessId, error: normalizeSupabaseError(err) });
+          return { reactivated: false, reason: 'error' };
+        }
+      };
+
+      // --- POST /api/billing/access (publico: troca o token do link por sessao) ---
+      if (a === 'access' && req.method === 'POST') {
+        const ip = getForwardedClientIp(req.headers as Record<string, string | string[] | undefined>);
+        const keyHash = billingRateLimitKeyHash(BILLING_ACCESS_RATE_LIMIT_SCOPE, ip);
+
+        const { data: rateRow } = await supabase
+          .from('billing_rate_limits')
+          .select('id, attempts, window_started_at, blocked_until')
+          .eq('key_hash', keyHash)
+          .eq('scope', BILLING_ACCESS_RATE_LIMIT_SCOPE)
+          .maybeSingle();
+
+        const decision = evaluateBillingRateLimit(
+          rateRow as { attempts?: number; window_started_at?: string; blocked_until?: string } | null,
+          now,
+          { maxAttempts: BILLING_ACCESS_MAX_ATTEMPTS, windowMs: BILLING_ACCESS_WINDOW_MS, blockMs: BILLING_ACCESS_BLOCK_MS },
+        );
+
+        const rateLimitPayload = {
+          key_hash: keyHash,
+          scope: BILLING_ACCESS_RATE_LIMIT_SCOPE,
+          attempts: decision.attempts,
+          window_started_at: decision.windowStartedAt.toISOString(),
+          blocked_until: decision.blockedUntil ? decision.blockedUntil.toISOString() : null,
+          updated_at: now.toISOString(),
+          expires_at: new Date(now.getTime() + BILLING_ACCESS_WINDOW_MS + BILLING_ACCESS_BLOCK_MS).toISOString(),
+        };
+        const existingRateId = rateRow && typeof (rateRow as { id?: string }).id === 'string' ? (rateRow as { id: string }).id : null;
+        if (existingRateId) {
+          await supabase.from('billing_rate_limits').update(rateLimitPayload).eq('id', existingRateId);
+        } else {
+          await supabase.from('billing_rate_limits').insert([rateLimitPayload]);
+        }
+
+        if (!decision.allowed) {
+          return json(res, 429, { success: false, message: 'Muitas tentativas. Aguarde alguns minutos e tente novamente.' });
+        }
+
+        const body = await readJson(req);
+        const token = typeof body?.token === 'string' ? body.token.trim() : '';
+        if (!isValidBillingToken(token)) {
+          return json(res, 404, genericLinkError);
+        }
+
+        const { data: link, error: linkError } = await supabase
+          .from('business_payment_links')
+          .select('id, business_id, expires_at, revoked_at')
+          .eq('token_hash', hashBillingToken(token))
+          .maybeSingle();
+
+        if (linkError) {
+          const resp = supabaseErrorResponse(linkError);
+          return json(res, resp.status, resp.body);
+        }
+        if (!isBillingLinkUsable(link, now)) {
+          return json(res, 404, genericLinkError);
+        }
+
+        const sessionToken = generateBillingToken();
+        const absExpires = billingSessionAbsExpiry(now);
+        const { data: session, error: sessionError } = await supabase
+          .from('business_payment_sessions')
+          .insert([
+            {
+              link_id: (link as { id: string }).id,
+              business_id: (link as { business_id: string }).business_id,
+              session_hash: hashBillingToken(sessionToken),
+              abs_expires_at: absExpires.toISOString(),
+              ip_hash: hashBillingIdentifier('ip', ip),
+              ua_hash: hashBillingIdentifier('ua', getRequestUserAgent(req.headers as Record<string, string | string[] | undefined>)),
+            },
+          ])
+          .select('id, business_id')
+          .single();
+
+        if (sessionError) {
+          const resp = supabaseErrorResponse(sessionError);
+          return json(res, resp.status, resp.body);
+        }
+
+        await supabase
+          .from('business_payment_links')
+          .update({ last_access_at: now.toISOString() })
+          .eq('id', (link as { id: string }).id);
+
+        await recordBillingAudit({
+          entity: 'session',
+          entityId: (session as { id?: string })?.id ?? null,
+          action: 'create',
+          actorId: null,
+          after: { business_id: (link as { business_id: string }).business_id, link_id: (link as { id: string }).id },
+        });
+
+        const { data: business } = await supabase
+          .from('businesses')
+          .select('id, name')
+          .eq('id', (link as { business_id: string }).business_id)
+          .maybeSingle();
+
+        res.setHeader('Set-Cookie', serializeBillingCookie(sessionToken, { maxAgeSeconds: BILLING_SESSION_ABSOLUTE_MS / 1000 }));
+        return json(res, 200, { success: true, data: { business: business || null } });
+      }
+
+      // --- POST /api/billing/logout (autenticado por cookie) ---
+      if (a === 'logout' && req.method === 'POST') {
+        if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+          return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+        }
+
+        const sessionToken = readBillingCookie(readCookieHeader());
+        if (sessionToken) {
+          const { data: revoked } = await supabase
+            .from('business_payment_sessions')
+            .update({ revoked_at: now.toISOString() })
+            .eq('session_hash', hashBillingToken(sessionToken))
+            .is('revoked_at', null)
+            .select('id, business_id')
+            .maybeSingle();
+
+          if (revoked) {
+            await recordBillingAudit({
+              entity: 'session',
+              entityId: (revoked as { id?: string })?.id ?? null,
+              action: 'revoke',
+              actorId: null,
+              after: { revoked_at: now.toISOString() },
+            });
+          }
+        }
+
+        res.setHeader('Set-Cookie', clearBillingCookie());
+        return json(res, 200, { success: true, data: { loggedOut: true } });
+      }
+
+      // --- GET /api/billing/summary (autenticado por cookie) ---
+      if ((a === undefined || a === 'summary') && req.method === 'GET') {
+        const sessionToken = readBillingCookie(readCookieHeader());
+        if (!sessionToken) {
+          return json(res, 401, { success: false, message: 'Sessão expirada. Abra novamente pelo link de acesso.' });
+        }
+
+        const { data: session, error: sessionError } = await supabase
+          .from('business_payment_sessions')
+          .select('id, link_id, business_id, revoked_at, last_seen_at, abs_expires_at')
+          .eq('session_hash', hashBillingToken(sessionToken))
+          .maybeSingle();
+
+        if (sessionError) {
+          const resp = supabaseErrorResponse(sessionError);
+          return json(res, resp.status, resp.body);
+        }
+        if (!isBillingSessionActive(session, now)) {
+          return json(res, 401, { success: false, message: 'Sessão expirada. Abra novamente pelo link de acesso.' });
+        }
+
+        const { data: link } = await supabase
+          .from('business_payment_links')
+          .select('id, business_id, revoked_at, expires_at')
+          .eq('id', (session as { link_id: string }).link_id)
+          .maybeSingle();
+
+        if (!billingSessionMatchesLink(session, link) || !isBillingLinkUsable(link, now)) {
+          return json(res, 401, { success: false, message: 'Sessão expirada. Abra novamente pelo link de acesso.' });
+        }
+
+        if (shouldTouchBillingSession(session, now)) {
+          await supabase
+            .from('business_payment_sessions')
+            .update({ last_seen_at: now.toISOString() })
+            .eq('id', (session as { id: string }).id);
+        }
+
+        const [businessRes, settingsRes, invoicesRes, paymentsRes] = await Promise.all([
+          supabase.from('businesses').select('id, name, logo_url, status').eq('id', (session as { business_id: string }).business_id).maybeSingle(),
+          supabase
+            .from('billing_settings')
+            .select('amount_cents, due_day, tolerance_days, suspension_day, pix_key_type, pix_key, pix_holder_name, pix_holder_city, instructions')
+            .maybeSingle(),
+          supabase
+            .from('business_invoices')
+            .select('id, competence, amount_cents, due_date, status, paid_at, created_at')
+            .eq('business_id', (session as { business_id: string }).business_id)
+            .order('competence', { ascending: false })
+            .limit(120),
+          supabase
+            .from('invoice_payments')
+            .select('invoice_id, confirmed_at, credit_date, method, status')
+            .eq('business_id', (session as { business_id: string }).business_id)
+            .eq('status', 'confirmed'),
+        ]);
+
+        if (businessRes.error) {
+          const resp = supabaseErrorResponse(businessRes.error);
+          return json(res, resp.status, resp.body);
+        }
+        if (!businessRes.data) {
+          return json(res, 404, genericLinkError);
+        }
+
+        const paymentsByInvoice = new Map<string, { confirmedAt: string | null; creditDate: string | null; method: string | null }>();
+        for (const rawPayment of paymentsRes.data || []) {
+          const row = rawPayment as Record<string, unknown>;
+          const invoiceId = typeof row.invoice_id === 'string' ? row.invoice_id : '';
+          if (!invoiceId) continue;
+          paymentsByInvoice.set(invoiceId, {
+            confirmedAt: typeof row.confirmed_at === 'string' ? row.confirmed_at : null,
+            creditDate: typeof row.credit_date === 'string' ? row.credit_date : null,
+            method: typeof row.method === 'string' ? row.method : null,
+          });
+        }
+
+        const settings = settingsRes.data as Record<string, unknown> | null;
+
+        const pixKey = typeof settings?.pix_key === 'string' ? settings.pix_key : null;
+        const pixHolderName = typeof settings?.pix_holder_name === 'string' ? settings.pix_holder_name : null;
+        const pixHolderCity = typeof settings?.pix_holder_city === 'string' ? settings.pix_holder_city : null;
+
+        const invoices = (invoicesRes.data || []).map((rawInvoice) => {
+          const row = rawInvoice as Record<string, unknown>;
+          const dueDate = typeof row.due_date === 'string' ? row.due_date : null;
+          const storedStatus = typeof row.status === 'string' ? row.status : 'open';
+          const effectiveStatus = effectiveInvoiceStatus(storedStatus, dueDate, now);
+          const amountCents = typeof row.amount_cents === 'number' ? row.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS;
+          const payment = paymentsByInvoice.get(String(row.id)) || null;
+
+          // BR Code (Pix Copia e Cola) apenas para faturas pendentes/vencidas (§5/§6).
+          const pixBrCode =
+            effectiveStatus === 'open' || effectiveStatus === 'overdue'
+              ? buildPixBrCode({
+                pixKey,
+                holderName: pixHolderName,
+                holderCity: pixHolderCity,
+                amountCents,
+                txid: typeof row.competence === 'string' ? row.competence.replace('-', '') : null,
+              })
+              : null;
+
+          return {
+            id: String(row.id),
+            competence: typeof row.competence === 'string' ? row.competence : '',
+            amount_cents: amountCents,
+            due_date: dueDate,
+            status: effectiveStatus,
+            paid_at: typeof row.paid_at === 'string' ? row.paid_at : null,
+            payment_confirmed_at: payment?.confirmedAt ?? null,
+            pix_brcode: pixBrCode,
+          };
+        });
+
+        return json(res, 200, {
+          success: true,
+          data: {
+            business: businessRes.data,
+            settings: settings
+              ? {
+                amount_cents: typeof settings.amount_cents === 'number' ? settings.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS,
+                due_day: typeof settings.due_day === 'number' ? settings.due_day : BILLING_DUE_DAY,
+                tolerance_days: typeof settings.tolerance_days === 'number' ? settings.tolerance_days : BILLING_TOLERANCE_DAYS,
+                suspension_day: typeof settings.suspension_day === 'number' ? settings.suspension_day : BILLING_SUSPENSION_DAY,
+                payment: {
+                  pix_key_type: settings.pix_key_type ?? null,
+                  pix_key: settings.pix_key ?? null,
+                  pix_holder_name: settings.pix_holder_name ?? null,
+                  pix_holder_city: settings.pix_holder_city ?? null,
+                  instructions: settings.instructions ?? null,
+                },
+              }
+              : null,
+            invoices,
+            generatedAt: now.toISOString(),
+          },
+        });
+      }
+
+      // --- Endpoints administrativos: /api/billing/links ---
+      if (a === 'links') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        if (req.method === 'GET') {
+          const businessId = getQuery(req, 'businessId');
+          let query = supabase
+            .from('business_payment_links')
+            .select('id, business_id, label, created_by, expires_at, revoked_at, last_access_at, created_at')
+            .order('created_at', { ascending: false })
+            .limit(BILLING_LINK_LIST_LIMIT);
+
+          if (typeof businessId === 'string' && isValidUuid(businessId)) {
+            query = query.eq('business_id', businessId);
+          }
+
+          const { data, error } = await query;
+          if (error) {
+            const resp = supabaseErrorResponse(error);
+            return json(res, resp.status, resp.body);
+          }
+          return json(res, 200, { success: true, data: data || [] });
+        }
+
+        if (req.method === 'POST') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const body = await readJson(req);
+          const businessId = body?.business_id;
+          if (!isValidUuid(businessId)) {
+            return json(res, 400, { success: false, message: 'Estabelecimento inválido.' });
+          }
+          const label = typeof body?.label === 'string' ? sanitizeText(body.label, 120) : '';
+
+          const { data: businessRow, error: businessError } = await supabase
+            .from('businesses')
+            .select('id')
+            .eq('id', businessId)
+            .maybeSingle();
+
+          if (businessError) {
+            const resp = supabaseErrorResponse(businessError);
+            return json(res, resp.status, resp.body);
+          }
+          if (!businessRow) {
+            return json(res, 404, { success: false, message: 'Estabelecimento não encontrado.' });
+          }
+
+          // Substituicao consistente: revoga links ativos anteriores e suas sessoes (§9).
+          const { data: previousActive } = await supabase
+            .from('business_payment_links')
+            .select('id')
+            .eq('business_id', businessId)
+            .is('revoked_at', null);
+
+          const previousIds = (previousActive || [])
+            .map((row) => (row as { id?: string }).id)
+            .filter((id): id is string => typeof id === 'string');
+
+          if (previousIds.length) {
+            await supabase.from('business_payment_links').update({ revoked_at: now.toISOString() }).in('id', previousIds);
+            await supabase
+              .from('business_payment_sessions')
+              .update({ revoked_at: now.toISOString() })
+              .in('link_id', previousIds)
+              .is('revoked_at', null);
+            await recordBillingAudit({
+              entity: 'link',
+              action: 'revoke',
+              actorId: user.id,
+              reason: 'substituicao',
+              after: { revoked_links: previousIds.length },
+            });
+          }
+
+          const token = generateBillingToken();
+          const { data, error } = await supabase
+            .from('business_payment_links')
+            .insert([
+              {
+                business_id: businessId,
+                token_hash: hashBillingToken(token),
+                label: label || null,
+                created_by: user.id,
+                expires_at: null,
+              },
+            ])
+            .select('id, business_id, label, created_by, expires_at, revoked_at, last_access_at, created_at')
+            .single();
+
+          if (error) {
+            const resp = supabaseErrorResponse(error);
+            return json(res, resp.status, resp.body);
+          }
+
+          await recordBillingAudit({
+            entity: 'link',
+            entityId: (data as { id?: string })?.id ?? null,
+            action: 'create',
+            actorId: user.id,
+            after: { business_id: businessId, label: label || null },
+          });
+
+          return json(res, 201, {
+            success: true,
+            data: { ...(data as Record<string, unknown>), token, path: `/financeiro/${token}` },
+          });
+        }
+
+        if (req.method === 'DELETE') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+          if (typeof b !== 'string' || !isValidUuid(b)) {
+            return json(res, 400, { success: false, message: 'Link inválido.' });
+          }
+
+          const { data, error } = await supabase
+            .from('business_payment_links')
+            .update({ revoked_at: now.toISOString() })
+            .eq('id', b)
+            .is('revoked_at', null)
+            .select('id')
+            .maybeSingle();
+
+          if (error) {
+            const resp = supabaseErrorResponse(error);
+            return json(res, resp.status, resp.body);
+          }
+          if (!data) {
+            return json(res, 404, { success: false, message: 'Link não encontrado ou já revogado.' });
+          }
+
+          const { error: sessionsError } = await supabase
+            .from('business_payment_sessions')
+            .update({ revoked_at: now.toISOString() })
+            .eq('link_id', b)
+            .is('revoked_at', null);
+          if (sessionsError) {
+            console.error('[billing] session revoke failed', { error: normalizeSupabaseError(sessionsError) });
+          }
+
+          await recordBillingAudit({
+            entity: 'link',
+            entityId: b,
+            action: 'revoke',
+            actorId: user.id,
+            after: { revoked_at: now.toISOString() },
+          });
+
+          return json(res, 200, { success: true, data: { id: b, revoked: true } });
+        }
+
+        return methodNotAllowed(res);
+      }
+
+      // --- Endpoints administrativos: /api/billing/settings (configuracao Pix) ---
+      if (a === 'settings') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const settingsSelect =
+          'singleton, amount_cents, due_day, tolerance_days, suspension_day, pix_key_type, pix_key, pix_holder_name, pix_holder_city, instructions, updated_at, updated_by';
+
+        if (req.method === 'GET') {
+          const { data, error } = await supabase.from('billing_settings').select(settingsSelect).maybeSingle();
+          if (error) {
+            const resp = supabaseErrorResponse(error);
+            return json(res, resp.status, resp.body);
+          }
+          return json(res, 200, { success: true, data: { settings: data || null } });
+        }
+
+        if (req.method === 'PUT') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const body = await readJson(req);
+          const validation = validateBillingPixConfig((body || {}) as Record<string, unknown>);
+          if (!validation.ok) {
+            return json(res, 400, { success: false, message: 'Configuração Pix inválida.', errors: validation.errors });
+          }
+
+          const { data: current, error: currentError } = await supabase
+            .from('billing_settings')
+            .select('id, pix_key_type, pix_holder_name, pix_holder_city, instructions')
+            .maybeSingle();
+          if (currentError) {
+            const resp = supabaseErrorResponse(currentError);
+            return json(res, resp.status, resp.body);
+          }
+
+          const currentRow = current as Record<string, unknown> | null;
+          const currentId = currentRow && typeof currentRow.id === 'string' ? (currentRow.id as string) : null;
+
+          const payload = {
+            pix_key_type: validation.value.pix_key_type,
+            pix_key: validation.value.pix_key,
+            pix_holder_name: validation.value.pix_holder_name,
+            pix_holder_city: validation.value.pix_holder_city,
+            instructions: validation.value.instructions,
+            updated_at: now.toISOString(),
+            updated_by: user.id,
+          };
+
+          const { data: saved, error: saveError } = currentId
+            ? await supabase.from('billing_settings').update(payload).eq('id', currentId).select(settingsSelect).single()
+            : await supabase.from('billing_settings').insert([{ singleton: true, ...payload }]).select(settingsSelect).single();
+
+          if (saveError) {
+            const resp = supabaseErrorResponse(saveError);
+            return json(res, resp.status, resp.body);
+          }
+
+          // Auditoria sem segredos: nao armazena a chave Pix integral (§9).
+          await recordBillingAudit({
+            entity: 'settings',
+            entityId: currentId,
+            action: BILLING_AUDIT_ACTIONS.settingsUpdate,
+            actorId: user.id,
+            before: currentRow
+              ? {
+                pix_key_type: currentRow.pix_key_type ?? null,
+                pix_holder_name: currentRow.pix_holder_name ?? null,
+                pix_holder_city: currentRow.pix_holder_city ?? null,
+                instructions: currentRow.instructions ?? null,
+              }
+              : null,
+            after: {
+              pix_key_type: validation.value.pix_key_type,
+              pix_holder_name: validation.value.pix_holder_name,
+              pix_holder_city: validation.value.pix_holder_city,
+              instructions: validation.value.instructions,
+            },
+          });
+
+          return json(res, 200, { success: true, data: { settings: saved } });
+        }
+
+        return methodNotAllowed(res);
+      }
+
+      // --- Endpoints administrativos: /api/billing/invoices ---
+      if (a === 'invoices') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const invoiceAction = billingPathSegments[3];
+        const businessEligibilitySelect = 'id, name, status, lifecycle_state, billing_suspended_at, created_at';
+
+        // POST /api/billing/invoices/preview | /generate (previa e geracao idempotente)
+        if (req.method === 'POST' && (b === 'preview' || b === 'generate')) {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const body = await readJson(req);
+          const competence = typeof body?.competence === 'string' ? body.competence.trim() : '';
+          if (!isChargeableCompetence(competence)) {
+            return json(res, 400, {
+              success: false,
+              message: 'Competência inválida. Utilize o formato AAAA-MM, a partir de 2027-01.',
+            });
+          }
+
+          const [businessesRes, existingRes] = await Promise.all([
+            supabase.from('businesses').select(businessEligibilitySelect).order('created_at', { ascending: true }).limit(5000),
+            supabase.from('business_invoices').select('business_id').eq('competence', competence),
+          ]);
+
+          if (businessesRes.error) {
+            const resp = supabaseErrorResponse(businessesRes.error);
+            return json(res, resp.status, resp.body);
+          }
+          if (existingRes.error) {
+            const resp = supabaseErrorResponse(existingRes.error);
+            return json(res, resp.status, resp.body);
+          }
+
+          const businesses = (businessesRes.data || []) as Array<{ id: string } & BillingEligibilityBusiness>;
+          const existingIds = (existingRes.data || [])
+            .map((row) => (row as { business_id?: string }).business_id)
+            .filter((id): id is string => typeof id === 'string');
+
+          const preview = buildBillingGenerationPreview(competence, businesses, existingIds);
+
+          if (b === 'preview') {
+            return json(res, 200, {
+              success: true,
+              data: {
+                competence: preview.competence,
+                amountCents: preview.amountCents,
+                eligibleCount: preview.eligibleCount,
+                existingCount: preview.existingCount,
+                newCount: preview.newCount,
+                totalAmountCents: preview.totalAmountCents,
+              },
+            });
+          }
+
+          if (preview.newCount === 0) {
+            await recordBillingAudit(buildInvoiceGenerationAudit(competence, 0, preview.existingCount, user.id));
+            return json(res, 200, {
+              success: true,
+              data: { competence, created: 0, existing: preview.existingCount, totalAmountCents: 0 },
+            });
+          }
+
+          const dueDate = dueDateForCompetence(competence);
+          const rows = preview.newBusinessIds.map((businessId) => ({
+            business_id: businessId,
+            competence,
+            amount_cents: BILLING_MONTHLY_AMOUNT_CENTS,
+            due_date: dueDate,
+            status: 'open',
+          }));
+
+          // Idempotente e seguro sob concorrencia: UNIQUE (business_id, competence)
+          // + ON CONFLICT DO NOTHING. Nunca sobrescreve faturas existentes (§4.4).
+          const { data: inserted, error: insertError } = await supabase
+            .from('business_invoices')
+            .upsert(rows, { onConflict: 'business_id,competence', ignoreDuplicates: true })
+            .select('id, business_id');
+
+          if (insertError) {
+            const resp = supabaseErrorResponse(insertError);
+            return json(res, resp.status, resp.body);
+          }
+
+          const createdCount = (inserted || []).length;
+          const existingCount = preview.existingCount + (rows.length - createdCount);
+
+          await recordBillingAudit(buildInvoiceGenerationAudit(competence, createdCount, existingCount, user.id));
+
+          return json(res, 200, {
+            success: true,
+            data: {
+              competence,
+              created: createdCount,
+              existing: existingCount,
+              totalAmountCents: createdCount * BILLING_MONTHLY_AMOUNT_CENTS,
+            },
+          });
+        }
+
+        // POST /api/billing/invoices/:id/confirm (confirmacao manual transacional)
+        if (req.method === 'POST' && typeof b === 'string' && isValidUuid(b) && invoiceAction === 'confirm') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const body = await readJson(req);
+          const creditDate = typeof body?.credit_date === 'string' ? body.credit_date.trim() : '';
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(creditDate)) {
+            return json(res, 400, { success: false, message: 'Informe a data do recebimento no formato AAAA-MM-DD.' });
+          }
+          const notes = typeof body?.notes === 'string' ? sanitizeText(body.notes, 500, { multiline: true }) : null;
+          const payerName = typeof body?.payer_name === 'string' ? sanitizeText(body.payer_name, 120) : null;
+          const pixTxid = typeof body?.pix_txid === 'string' ? sanitizeText(body.pix_txid, 140) : null;
+
+          const { data: invoiceRow, error: invoiceError } = await supabase
+            .from('business_invoices')
+            .select('id, business_id, amount_cents, status')
+            .eq('id', b)
+            .maybeSingle();
+
+          if (invoiceError) {
+            const resp = supabaseErrorResponse(invoiceError);
+            return json(res, resp.status, resp.body);
+          }
+          if (!invoiceRow) {
+            return json(res, 404, { success: false, message: 'Mensalidade não encontrada.' });
+          }
+
+          const check = evaluatePaymentConfirmation(invoiceRow as { status?: string | null; amount_cents?: number | null });
+          if (!check.confirmable) {
+            await recordBillingAudit({
+              entity: 'payment',
+              entityId: b,
+              action: BILLING_AUDIT_ACTIONS.paymentConfirmRejected,
+              actorId: user.id,
+              reason: check.reason,
+              after: { invoice_id: b },
+            });
+            const message =
+              check.reason === 'already_paid'
+                ? 'Esta mensalidade já foi confirmada.'
+                : check.reason === 'invalid_amount'
+                  ? 'O valor da mensalidade é incompatível com o valor integral de R$ 20,00.'
+                  : 'A mensalidade não está em situação que permita confirmação.';
+            return json(res, 409, { success: false, message });
+          }
+
+          // Operacao atomica: funcao transacional no banco (Migration 07).
+          const { data: confirmation, error: rpcError } = await supabase.rpc('confirm_billing_payment', {
+            p_invoice_id: b,
+            p_credit_date: creditDate,
+            p_confirmed_by: user.id,
+            p_notes: notes,
+            p_payer_name: payerName,
+            p_pix_txid: pixTxid,
+          });
+
+          if (rpcError) {
+            const code = (rpcError as { code?: string }).code || '';
+            const mapped = mapBillingConfirmationError(code);
+            if (mapped.status !== 503) {
+              await recordBillingAudit({
+                entity: 'payment',
+                entityId: b,
+                action: BILLING_AUDIT_ACTIONS.paymentConfirmRejected,
+                actorId: user.id,
+                reason: code || mapped.message,
+                after: { invoice_id: b },
+              });
+            }
+            return json(res, mapped.status, { success: false, message: mapped.message });
+          }
+
+          // Reativação financeira integrada (§6): aplicada apenas se a suspensão
+          // foi exclusivamente por inadimplência e não resta débito vencido.
+          const reactivation = await reactivateBusinessAfterPayment(String((invoiceRow as { business_id: string }).business_id), user.id);
+
+          const confirmationData = confirmation && typeof confirmation === 'object' ? (confirmation as Record<string, unknown>) : {};
+          return json(res, 200, { success: true, data: { ...confirmationData, reactivation } });
+        }
+
+        // GET /api/billing/invoices (listagem com filtros e paginacao — §7.2)
+        if (req.method === 'GET' && b === undefined) {
+          const competenceFilter = getQuery(req, 'competence');
+          const businessIdFilter = getQuery(req, 'businessId');
+          const statusFilter = getQuery(req, 'status');
+          const pageRaw = Number(getQuery(req, 'page'));
+          const pageSizeRaw = Number(getQuery(req, 'pageSize'));
+          const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1;
+          const pageSize = Number.isFinite(pageSizeRaw) && pageSizeRaw > 0 ? Math.min(100, Math.floor(pageSizeRaw)) : 25;
+          const from = (page - 1) * pageSize;
+
+          let query = supabase
+            .from('business_invoices')
+            .select(
+              'id, business_id, competence, amount_cents, due_date, status, paid_at, created_at, updated_at, business:businesses(id, name)',
+              { count: 'exact' },
+            )
+            .order('competence', { ascending: false })
+            .order('created_at', { ascending: false })
+            .range(from, from + pageSize - 1);
+
+          if (isValidCompetence(competenceFilter)) {
+            query = query.eq('competence', competenceFilter);
+          }
+          if (typeof businessIdFilter === 'string' && isValidUuid(businessIdFilter)) {
+            query = query.eq('business_id', businessIdFilter);
+          }
+          if (typeof statusFilter === 'string' && statusFilter) {
+            if (statusFilter === 'overdue') {
+              const today = fortalezaDateString(now);
+              query = query.or(`status.eq.overdue,and(status.eq.open,due_date.lt.${today})`);
+            } else if (isBillingInvoiceStatus(statusFilter)) {
+              query = query.eq('status', statusFilter);
+            }
+          }
+
+          const { data, error, count } = await query;
+          if (error) {
+            const resp = supabaseErrorResponse(error);
+            return json(res, resp.status, resp.body);
+          }
+
+          const items = (data || []).map((raw) => {
+            const row = raw as Record<string, unknown>;
+            const dueDate = typeof row.due_date === 'string' ? row.due_date : null;
+            const storedStatus = typeof row.status === 'string' ? row.status : 'open';
+            return {
+              id: String(row.id),
+              business_id: String(row.business_id),
+              business: row.business ?? null,
+              competence: typeof row.competence === 'string' ? row.competence : '',
+              amount_cents: typeof row.amount_cents === 'number' ? row.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS,
+              due_date: dueDate,
+              status: effectiveInvoiceStatus(storedStatus, dueDate, now),
+              stored_status: storedStatus,
+              paid_at: typeof row.paid_at === 'string' ? row.paid_at : null,
+              created_at: typeof row.created_at === 'string' ? row.created_at : null,
+            };
+          });
+
+          const total = typeof count === 'number' ? count : items.length;
+          return json(res, 200, {
+            success: true,
+            data: {
+              items,
+              page,
+              pageSize,
+              total,
+              totalPages: Math.max(1, Math.ceil(total / pageSize)),
+            },
+          });
+        }
+
+        // GET /api/billing/invoices/:id (detalhe + historico — §7.3)
+        if (req.method === 'GET' && typeof b === 'string' && isValidUuid(b)) {
+          const { data: invoice, error: invoiceError } = await supabase
+            .from('business_invoices')
+            .select(
+              'id, business_id, competence, amount_cents, due_date, status, paid_at, created_at, updated_at, business:businesses(id, name)',
+            )
+            .eq('id', b)
+            .maybeSingle();
+
+          if (invoiceError) {
+            const resp = supabaseErrorResponse(invoiceError);
+            return json(res, resp.status, resp.body);
+          }
+          if (!invoice) {
+            return json(res, 404, { success: false, message: 'Mensalidade não encontrada.' });
+          }
+
+          const { data: payments, error: paymentsError } = await supabase
+            .from('invoice_payments')
+            .select('id, amount_cents, method, payer_name, pix_txid, credit_date, confirmed_at, confirmed_by, status, notes, reversed_at, created_at')
+            .eq('invoice_id', b)
+            .order('confirmed_at', { ascending: false });
+
+          if (paymentsError) {
+            const resp = supabaseErrorResponse(paymentsError);
+            return json(res, resp.status, resp.body);
+          }
+
+          const row = invoice as Record<string, unknown>;
+          const dueDate = typeof row.due_date === 'string' ? row.due_date : null;
+          const storedStatus = typeof row.status === 'string' ? row.status : 'open';
+          const amountCents = typeof row.amount_cents === 'number' ? row.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS;
+
+          return json(res, 200, {
+            success: true,
+            data: {
+              invoice: {
+                id: String(row.id),
+                business_id: String(row.business_id),
+                business: row.business ?? null,
+                competence: typeof row.competence === 'string' ? row.competence : '',
+                amount_cents: amountCents,
+                due_date: dueDate,
+                status: effectiveInvoiceStatus(storedStatus, dueDate, now),
+                stored_status: storedStatus,
+                paid_at: typeof row.paid_at === 'string' ? row.paid_at : null,
+                created_at: typeof row.created_at === 'string' ? row.created_at : null,
+                confirmable: evaluatePaymentConfirmation({ status: storedStatus, amount_cents: amountCents }).confirmable,
+              },
+              payments: payments || [],
+            },
+          });
+        }
+
+        return methodNotAllowed(res);
+      }
+
+      // --- GET /api/billing/report (resumo financeiro real — §7.1) ---
+      if (a === 'report' && req.method === 'GET') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        const competence = getQuery(req, 'competence');
+        if (!isValidCompetence(competence)) {
+          return json(res, 400, { success: false, message: 'Informe a competência no formato AAAA-MM.' });
+        }
+
+        const { data: invoices, error: invoicesError } = await supabase
+          .from('business_invoices')
+          .select('id, amount_cents, status, due_date')
+          .eq('competence', competence);
+
+        if (invoicesError) {
+          const resp = supabaseErrorResponse(invoicesError);
+          return json(res, resp.status, resp.body);
+        }
+
+        const rows = (invoices || []) as Array<{ amount_cents?: number | null; status?: string | null; due_date?: string | null }>;
+        const invoiceIds = (invoices || [])
+          .map((row) => (row as { id?: string }).id)
+          .filter((id): id is string => typeof id === 'string');
+
+        let confirmedPaymentCount = 0;
+        if (invoiceIds.length) {
+          const { count, error: paymentsError } = await supabase
+            .from('invoice_payments')
+            .select('id', { count: 'exact', head: true })
+            .in('invoice_id', invoiceIds)
+            .eq('status', 'confirmed');
+          if (paymentsError) {
+            const resp = supabaseErrorResponse(paymentsError);
+            return json(res, resp.status, resp.body);
+          }
+          confirmedPaymentCount = typeof count === 'number' ? count : 0;
+        }
+
+        const report = buildBillingReport(competence, rows, confirmedPaymentCount, now);
+        return json(res, 200, { success: true, data: report });
+      }
+
+      // --- Controle de inadimplência (§5/§6/§7/§8) ---
+      if (a === 'delinquency') {
+        // GET /api/billing/delinquency/run — execução automática (Vercel Cron).
+        // Autenticação própria e independente do admin: segredo exclusivo do
+        // ambiente do servidor (CRON_SECRET). Nunca aceita execução pública.
+        if (b === 'run' && req.method === 'GET') {
+          const provided = extractBillingCronSecret(req.headers as Record<string, string | string[] | undefined>);
+          const expected = process.env.CRON_SECRET || '';
+          if (!verifyBillingCronSecret(provided, expected)) {
+            return json(res, 401, { success: false, message: 'Não autorizado.' });
+          }
+
+          // Chave de ativação (C.2): a automação permanece desabilitada por padrão.
+          // Só executa quando explicitamente autorizada via ambiente do servidor.
+          if (!isBillingDelinquencyCronEnabled(process.env.BILLING_DELINQUENCY_CRON_ENABLED)) {
+            return json(res, 503, { success: false, message: 'Execução automática desabilitada.' });
+          }
+
+          const outcome = await runBillingDelinquency('automatic', null);
+          if (outcome.error || !outcome.summary) {
+            const resp = supabaseErrorResponse(outcome.error);
+            return json(res, resp.status, resp.body);
+          }
+          return json(res, 200, { success: true, data: outcome.summary });
+        }
+
+        // Demais rotas exigem administrador autenticado.
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+
+        // GET /api/billing/delinquency/status — painel de controle (§8).
+        if (b === 'status' && req.method === 'GET') {
+          const [businessesRes, invoicesRes, lastRunRes, reactivationsRes] = await Promise.all([
+            supabase
+              .from('businesses')
+              .select('id, name, status, lifecycle_state, billing_suspended_at, billing_suspension_reason')
+              .order('created_at', { ascending: true })
+              .limit(5000),
+            supabase.from('business_invoices').select('id, business_id, competence, status, due_date').in('status', ['open', 'overdue']),
+            supabase
+              .from('billing_audit_log')
+              .select('after, created_at')
+              .eq('action', BILLING_AUDIT_ACTIONS.delinquencyRun)
+              .order('created_at', { ascending: false })
+              .limit(1),
+            supabase
+              .from('billing_audit_log')
+              .select('entity_id, after, created_at')
+              .eq('action', BILLING_AUDIT_ACTIONS.businessReactivate)
+              .order('created_at', { ascending: false })
+              .limit(50),
+          ]);
+
+          if (businessesRes.error) {
+            const resp = supabaseErrorResponse(businessesRes.error);
+            return json(res, resp.status, resp.body);
+          }
+          if (invoicesRes.error) {
+            const resp = supabaseErrorResponse(invoicesRes.error);
+            return json(res, resp.status, resp.body);
+          }
+
+          const businessById = new Map<string, { id: string; name: string | null }>();
+          for (const raw of businessesRes.data || []) {
+            const row = raw as { id?: string; name?: string | null };
+            if (typeof row.id === 'string') businessById.set(row.id, { id: row.id, name: row.name ?? null });
+          }
+
+          const overdueByBusiness = new Map<string, { competences: Set<string>; suspensionEligible: boolean }>();
+          for (const raw of invoicesRes.data || []) {
+            const row = raw as { business_id?: string } & BillingChargeableInvoice;
+            if (typeof row.business_id !== 'string') continue;
+            const entry = overdueByBusiness.get(row.business_id) || { competences: new Set<string>(), suspensionEligible: false };
+            if (typeof row.competence === 'string') entry.competences.add(row.competence);
+            if (isInvoiceSuspensionEligible(row, now)) entry.suspensionEligible = true;
+            overdueByBusiness.set(row.business_id, entry);
+          }
+
+          const overdue = [...overdueByBusiness.entries()]
+            .map(([businessId, entry]) => ({
+              id: businessId,
+              name: businessById.get(businessId)?.name ?? null,
+              competences: [...entry.competences].sort(),
+              suspensionEligible: entry.suspensionEligible,
+            }))
+            .sort((left, right) => (left.name || '').localeCompare(right.name || ''));
+
+          const suspended = (businessesRes.data || [])
+            .map((raw) => raw as Record<string, unknown>)
+            .filter((row) => typeof row.billing_suspended_at === 'string' && row.billing_suspended_at)
+            .map((row) => {
+              const businessId = String(row.id);
+              return {
+                id: businessId,
+                name: typeof row.name === 'string' ? row.name : null,
+                suspendedAt: row.billing_suspended_at as string,
+                reason: typeof row.billing_suspension_reason === 'string' ? row.billing_suspension_reason : null,
+                competences: [...(overdueByBusiness.get(businessId)?.competences ?? [])].sort(),
+              };
+            })
+            .sort((left, right) => (right.suspendedAt || '').localeCompare(left.suspendedAt || ''));
+
+          const regularized = (reactivationsRes.data || [])
+            .map((raw) => {
+              const row = raw as { entity_id?: string | null; created_at?: string | null };
+              const businessId = typeof row.entity_id === 'string' ? row.entity_id : null;
+              return {
+                id: businessId,
+                name: businessId ? businessById.get(businessId)?.name ?? null : null,
+                reactivatedAt: typeof row.created_at === 'string' ? row.created_at : null,
+              };
+            })
+            .filter((item) => Boolean(item.id));
+
+          const lastRunRow = (lastRunRes.data || [])[0] as { after?: Record<string, unknown> | null; created_at?: string | null } | undefined;
+          const lastRunAfter = lastRunRow?.after || null;
+          const lastRun = lastRunRow
+            ? {
+              executedAt:
+                typeof lastRunAfter?.executed_at === 'string' ? (lastRunAfter.executed_at as string) : lastRunRow.created_at ?? null,
+              origin: typeof lastRunAfter?.origin === 'string' ? (lastRunAfter.origin as string) : null,
+              suspended: typeof lastRunAfter?.suspended_count === 'number' ? lastRunAfter.suspended_count : 0,
+              reactivated: typeof lastRunAfter?.reactivated_count === 'number' ? lastRunAfter.reactivated_count : 0,
+              errors: typeof lastRunAfter?.error_count === 'number' ? lastRunAfter.error_count : 0,
+            }
+            : null;
+
+          return json(res, 200, { success: true, data: { overdue, suspended, regularized, lastRun } });
+        }
+
+        // POST /api/billing/delinquency/preview — prévia SEM alterar dados (§8.5).
+        if (b === 'preview' && req.method === 'POST') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const { plan, error } = await loadDelinquencyPlan(now);
+          if (error || !plan) {
+            const resp = supabaseErrorResponse(error);
+            return json(res, resp.status, resp.body);
+          }
+
+          return json(res, 200, {
+            success: true,
+            data: {
+              executedAt: now.toISOString(),
+              toSuspend: plan.toSuspend.map((item) => ({
+                id: item.business.id,
+                name: item.business.name ?? null,
+                competences: item.competences,
+                reason: 'Inadimplência fora do prazo de tolerância',
+              })),
+              toReactivate: plan.toReactivate.map((item) => ({
+                id: item.business.id,
+                name: item.business.name ?? null,
+                competences: [],
+                reason: 'Suspensão financeira regularizada',
+              })),
+            },
+          });
+        }
+
+        // POST /api/billing/delinquency/run — execução manual pelo administrador (§8).
+        if (b === 'run' && req.method === 'POST') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const outcome = await runBillingDelinquency('manual', user.id);
+          if (outcome.error || !outcome.summary) {
+            const resp = supabaseErrorResponse(outcome.error);
+            return json(res, resp.status, resp.body);
+          }
+          return json(res, 200, { success: true, data: outcome.summary });
+        }
+
+        return methodNotAllowed(res);
       }
 
       return methodNotAllowed(res);

@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { BarChart3, LayoutDashboard, Store, Grid, MessageSquare, LogOut, Menu, X, ListTree } from "lucide-react";
+import { BarChart3, LayoutDashboard, Store, Grid, MessageSquare, LogOut, Menu, X, ListTree, Wallet, Receipt } from "lucide-react";
 import { useState } from "react";
 import { Button } from "../components/ui/Button";
 import { useAuth } from "../contexts/AuthContext";
@@ -18,6 +18,8 @@ export function AdminLayout() {
         { path: "/admin/categories", label: "Categorias", icon: Grid },
         { path: "/admin/subcategories", label: "Subcategorias", icon: ListTree },
         { path: "/admin/reviews", label: "Avaliações", icon: MessageSquare },
+        { path: "/admin/billing", label: "Mensalidades", icon: Receipt },
+        { path: "/admin/billing-links", label: "Links financeiros", icon: Wallet },
     ];
 
     const toggleMenu = () => setIsMobileMenuOpen(!isMobileMenuOpen);
