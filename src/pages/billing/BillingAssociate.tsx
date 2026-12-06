@@ -3,7 +3,7 @@ import { CheckCircle2, ClipboardCopy, Clock, Loader2, LogOut, ShieldAlert, Walle
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { PixQrCode } from "../../components/billing/PixQrCode";
-import logo from "../../assets/logo-transparent.png";
+import { appLogo } from "../../config/branding";
 import {
     BILLING_INVOICE_STATUS_LABELS,
     billingLogout,
@@ -186,7 +186,7 @@ function AccessGate({ onUnlocked }: { onUnlocked: () => Promise<void> }) {
         <div className="flex min-h-screen items-center justify-center bg-surface-page p-space-4">
             <Card className="w-full max-w-md border-border-subtle p-space-6">
                 <div className="flex items-center gap-space-3">
-                    <img src={logo} alt="Tem Aki no Bairro" className="h-9 w-auto object-contain" />
+                    <img src={appLogo} alt="Tem Aki no Bairro" className="h-9 w-auto object-contain" />
                     <div className="text-text-xs font-semibold uppercase tracking-wide text-action-primary">
                         Acesso financeiro
                     </div>
@@ -249,7 +249,7 @@ function FinancialView({ summary, onLogout }: { summary: BillingSummary; onLogou
         <div className="min-h-screen bg-surface-page pb-space-16">
             <header className="border-b border-border-subtle bg-surface-card">
                 <div className="mx-auto flex max-w-4xl items-center justify-between gap-space-4 p-space-4 md:p-space-6">
-                    <img src={logo} alt="Tem Aki no Bairro" className="h-10 w-auto object-contain" />
+                    <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto object-contain" />
                     <Button variant="secondary" size="sm" onClick={onLogout}>
                         <LogOut className="mr-space-2 h-4 w-4" />
                         Sair

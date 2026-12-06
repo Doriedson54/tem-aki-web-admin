@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { Card } from "../../components/ui/Card";
-import logo from "../../assets/logo-transparent.png";
+import { appLogo } from "../../config/branding";
 import { getBillingErrorStatus, requestBillingAccess } from "../../services/billing";
 
 /**
@@ -41,7 +41,7 @@ export function BillingEntry() {
 
     return (
         <div className="flex min-h-screen flex-col items-center justify-center gap-space-6 bg-surface-page p-space-4">
-            <img src={logo} alt="Tem Aki no Bairro" className="h-12 w-auto object-contain" />
+            <img src={appLogo} alt="Tem Aki no Bairro" className="h-12 w-auto object-contain" />
 
             {!error ? (
                 <Card className="flex w-full max-w-md flex-col items-center gap-space-3 border-border-subtle p-space-8 text-center">

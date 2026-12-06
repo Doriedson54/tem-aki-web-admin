@@ -7,7 +7,7 @@ import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
 import heroBg from "../assets/hero-bg.jpg";
-import handPhoneImage from "../assets/logosemfundo.png";
+import { appLogoAlt } from "../config/branding";
 
 const FEATURED_CATEGORY_ORDER = [
   "Comércio",
@@ -202,7 +202,7 @@ export function AppHome() {
             <div className="relative flex justify-end self-end">
               <div className="absolute inset-x-3 bottom-6 top-8 rounded-[28px] bg-white/10 blur-xl" />
               <img
-                src={handPhoneImage}
+                src={appLogoAlt}
                 alt="Celular com Tem Aki no Bairro"
                 className="relative w-full max-w-[184px] translate-y-4 object-contain [filter:drop-shadow(0_24px_32px_rgba(0,0,0,0.45))_drop-shadow(0_0_7px_rgba(255,255,255,0.18))]"
               />

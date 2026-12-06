@@ -33,7 +33,7 @@ import { AppNearby } from "./pages/AppNearby";
 import { AuthProvider } from "./contexts/AuthContext";
 import { PrivateRoute } from "./components/PrivateRoute";
 import { Card } from "./components/ui/Card";
-import logo from "./assets/logo-transparent.png";
+import { appLogo } from "./config/branding";
 import { appMeta } from "./config/appMeta";
 import { LegalDocumentBody } from "./components/LegalDocument";
 import { privacyPolicyDocument, termsOfServiceDocument, type LegalDocument } from "./content/legalDocuments";
@@ -293,7 +293,7 @@ function AppAboutPage() {
     <AppInstitutionalShell title="Sobre o Aplicativo">
       <Card className="overflow-hidden border-border-subtle bg-white">
         <div className="flex flex-col items-center gap-space-4 px-space-5 py-space-6 text-center md:px-space-8 md:py-space-8">
-          <img src={logo} alt="Tem Aki no Bairro" className="h-20 w-auto object-contain md:h-24" />
+          <img src={appLogo} alt="Tem Aki no Bairro" className="h-20 w-auto object-contain md:h-24" />
           <p className="max-w-2xl text-text-sm leading-relaxed text-text-secondary md:text-text-base">
             Tem Aki no Bairro é um aplicativo criado para aproximar moradores dos comércios, prestadores de serviços,
             profissionais liberais e instituições da região, facilitando a busca por produtos e serviços próximos de
@@ -542,7 +542,7 @@ function UserAppLayout() {
       >
         <div className="container mx-auto flex h-16 items-center justify-between px-space-4">
           <Link to="/app" className="flex min-w-0 items-center gap-space-3">
-            <img src={logo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
+            <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
           </Link>
           <button
             type="button"
@@ -606,7 +606,7 @@ function UserAppLayout() {
           >
             <div className="flex items-center justify-between gap-space-3">
               <div className="flex items-center gap-space-3">
-                <img src={logo} alt="Tem Aki no Bairro" className="h-11 w-auto max-w-[170px] object-contain" />
+                <img src={appLogo} alt="Tem Aki no Bairro" className="h-11 w-auto max-w-[170px] object-contain" />
                 <div>
                   <div className="text-text-sm font-bold text-text-primary">Menu do aplicativo</div>
                   <div className="text-text-xs text-text-muted">Nova Terra</div>

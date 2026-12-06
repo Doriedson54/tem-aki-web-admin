@@ -29,7 +29,7 @@ import {
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { cn } from "../lib/utils";
-import logo from "../assets/logo-transparent.png";
+import { appLogo } from "../config/branding";
 import heroBg from "../assets/hero-bg.jpg";
 
 type BeforeInstallPromptEvent = Event & {
@@ -210,7 +210,7 @@ function PhoneMockup() {
             <div className="rounded-[2.25rem] border border-border-default bg-action-strong p-2 shadow-card-hover">
                 <div className="overflow-hidden rounded-[1.75rem] bg-surface-page">
                     <div className="flex items-center gap-space-2 border-b border-border-subtle bg-surface-section px-space-3 py-space-2">
-                        <img src={logo} alt="" aria-hidden="true" className="h-5 w-auto" />
+                        <img src={appLogo} alt="" aria-hidden="true" className="h-5 w-auto" />
                         <span className="ml-auto h-2.5 w-10 rounded-radius-full bg-surface-subtle" />
                     </div>
                     <div className="space-y-space-3 p-space-3">
@@ -432,7 +432,7 @@ export function Download() {
                 <div className="relative p-space-6 md:p-space-12">
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-space-8 items-center">
                         <div className="tk-rise space-y-space-6">
-                            <img src={logo} alt="Tem Aki no Bairro" className="h-14 w-auto max-w-[230px] object-contain" />
+                            <img src={appLogo} alt="Tem Aki no Bairro" className="h-14 w-auto max-w-[230px] object-contain" />
                             <div>
                                 <span className="inline-flex items-center gap-space-2 rounded-radius-full border border-action-primary/20 bg-action-primary/10 px-space-3 py-1 text-text-xs font-semibold text-action-primary">
                                     <Sparkles className="h-3.5 w-3.5" />

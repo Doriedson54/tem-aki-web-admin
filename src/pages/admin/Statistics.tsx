@@ -20,7 +20,7 @@ import {
 import { Button } from "../../components/ui/Button";
 import { Input } from "../../components/ui/Input";
 import { Card } from "../../components/ui/Card";
-import logo from "../../assets/logo-transparent.png";
+import { appLogo } from "../../config/branding";
 import {
     createReportShare,
     fetchStatisticsBusinesses,
@@ -628,7 +628,7 @@ function BusinessReportPanel({
                             className="h-16 w-16 rounded-radius-lg object-cover"
                         />
                     ) : (
-                        <img src={logo} alt="Tem Aki no Bairro" className="h-16 w-auto object-contain" />
+                        <img src={appLogo} alt="Tem Aki no Bairro" className="h-16 w-auto object-contain" />
                     )}
                     <div className="min-w-0">
                         <div className="text-text-xs font-semibold uppercase tracking-wide text-action-primary">

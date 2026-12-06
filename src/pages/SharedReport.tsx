@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { BarChart3, Eye, FileDown, Loader2, MessageCircle, Star, Users } from "lucide-react";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
-import logo from "../assets/logo-transparent.png";
+import { appLogo } from "../config/branding";
 import { fetchSharedReport, type SharedReportResponse, type StatisticsComparison } from "../services/statistics";
 import {
     ComparisonIndicator,
@@ -89,7 +89,7 @@ export function SharedReport() {
             <header className="border-b border-border-subtle bg-surface-card">
                 <div className="mx-auto flex max-w-4xl items-center justify-between gap-space-4 p-space-4 md:p-space-6">
                     <div className="flex items-center gap-space-3">
-                        <img src={logo} alt="Tem Aki no Bairro" className="h-10 w-auto object-contain" />
+                        <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto object-contain" />
                     </div>
                     <Button variant="secondary" size="md" className="print:hidden" onClick={() => window.print()}>
                         <FileDown className="h-4 w-4 mr-space-2" />
@@ -110,7 +110,7 @@ export function SharedReport() {
                                 className="h-16 w-16 rounded-radius-lg object-cover"
                             />
                         ) : (
-                            <img src={logo} alt="Tem Aki no Bairro" className="h-16 w-auto object-contain" />
+                            <img src={appLogo} alt="Tem Aki no Bairro" className="h-16 w-auto object-contain" />
                         )}
                         <div className="min-w-0">
                             <div className="text-text-xs font-semibold uppercase tracking-wide text-action-primary">

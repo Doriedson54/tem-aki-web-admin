@@ -185,6 +185,43 @@
       }
     }
 
+    /* Natal: animação de flocos de neve caindo no splash */
+    .app-splash__snow {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .app-splash__snowflake {
+      position: absolute;
+      top: -10%;
+      color: rgba(255, 255, 255, 0.85);
+      font-size: 1em;
+      line-height: 1;
+      user-select: none;
+      animation: snowfall linear infinite;
+      text-shadow: 0 0 4px rgba(255, 255, 255, 0.6);
+    }
+
+    @keyframes snowfall {
+      0% {
+        transform: translateY(-10vh) translateX(0) rotate(0deg);
+        opacity: 0;
+      }
+      10% {
+        opacity: 1;
+      }
+      90% {
+        opacity: 1;
+      }
+      100% {
+        transform: translateY(110vh) translateX(40px) rotate(360deg);
+        opacity: 0;
+      }
+    }
+
     @media (max-width: 400px) {
       .app-splash__content {
         padding: 28px 20px 36px;
@@ -213,6 +250,7 @@
 
 <body>
   <div id="app-splash" class="app-splash" aria-hidden="true">
+    <div class="app-splash__snow" id="app-splash-snow"></div>
     <div class="app-splash__glow"></div>
     <div class="app-splash__content">
       <div class="app-splash__logo-wrap">
@@ -226,6 +264,26 @@
   </div>
   <div id="root"></div>
   <script type="module" src="/src/main.tsx"></script>
+  <script>
+    // Natal: gera flocos de neve animados no splash (temporário)
+    (function () {
+      var snowContainer = document.getElementById('app-splash-snow');
+      if (!snowContainer) return;
+      var flakes = ['❄', '❅', '❆', '✻', '✼'];
+      var count = 24;
+      for (var i = 0; i < count; i++) {
+        var flake = document.createElement('span');
+        flake.className = 'app-splash__snowflake';
+        flake.textContent = flakes[Math.floor(Math.random() * flakes.length)];
+        flake.style.left = Math.random() * 100 + '%';
+        flake.style.fontSize = (0.6 + Math.random() * 1.4) + 'em';
+        flake.style.animationDuration = (5 + Math.random() * 8) + 's';
+        flake.style.animationDelay = (Math.random() * 8) + 's';
+        flake.style.opacity = (0.4 + Math.random() * 0.6).toString();
+        snowContainer.appendChild(flake);
+      }
+    })();
+  </script>
 </body>
 
 </html>

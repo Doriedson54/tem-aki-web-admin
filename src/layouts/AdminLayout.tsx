@@ -3,7 +3,7 @@ import { BarChart3, LayoutDashboard, Store, Grid, MessageSquare, LogOut, Menu, X
 import { useState } from "react";
 import { Button } from "../components/ui/Button";
 import { useAuth } from "../contexts/AuthContext";
-import logo from "../assets/logo-transparent.png";
+import { appLogo } from "../config/branding";
 
 export function AdminLayout() {
     const { pathname } = useLocation();
@@ -34,7 +34,7 @@ export function AdminLayout() {
                 <div className="h-full flex flex-col">
                     <div className="p-space-6 border-b border-border-subtle flex justify-between items-center gap-space-3">
                         <Link to="/" className="min-w-0">
-                            <img src={logo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[170px] object-contain" />
+                            <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[170px] object-contain" />
                             <div className="mt-space-2 text-text-xs font-semibold uppercase tracking-wide text-action-primary">Painel Admin</div>
                         </Link>
                         <button onClick={toggleMenu} className="md:hidden text-text-muted">
@@ -87,7 +87,7 @@ export function AdminLayout() {
                     <button onClick={toggleMenu} className="text-text-muted">
                         <Menu className="h-6 w-6" />
                     </button>
-                    <img src={logo} alt="Tem Aki no Bairro" className="h-8 w-auto max-w-[140px] object-contain" />
+                    <img src={appLogo} alt="Tem Aki no Bairro" className="h-8 w-auto max-w-[140px] object-contain" />
                 </header>
 
                 <div className="flex-1 overflow-auto p-4 md:p-8 print:overflow-visible print:p-0">
