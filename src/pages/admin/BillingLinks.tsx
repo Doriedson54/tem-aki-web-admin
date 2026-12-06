@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Copy, Link2, Loader2, MessageCircle, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Ban, Copy, Link2, Loader2, MessageCircle, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
 import api from "../../services/api";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import type { ApiResponse, Business } from "../../types";
 import {
     createBillingLink,
+    deleteBillingLink,
     listBillingLinks,
     revokeBillingLink,
     type BillingLinkCreated,
@@ -27,6 +28,8 @@ export function BillingLinks() {
     const [refreshing, setRefreshing] = useState(false);
     const [creating, setCreating] = useState(false);
     const [revokingId, setRevokingId] = useState<string | null>(null);
+    const [generatingId, setGeneratingId] = useState<string | null>(null);
+    const [deletingId, setDeletingId] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [message, setMessage] = useState<string | null>(null);
     const [createdLink, setCreatedLink] = useState<BillingLinkCreated | null>(null);
@@ -128,6 +131,64 @@ export function BillingLinks() {
         }
     };
 
+    // Reenvio (§3.3): gera um NOVO token, revoga o anterior e invalida as sessões
+    // (o servidor faz a substituição consistente). O endereço antigo não é
+    // recuperável por arquitetura (banco guarda apenas o hash do token).
+    const handleGenerateNew = async (link: BillingLinkRecord) => {
+        const name = businessNameById.get(link.business_id) || "esta empresa";
+        const confirmed = window.confirm(
+            `Gerar um novo link de acesso para "${name}"?\n\nO link atual será revogado e deixará de funcionar, e as sessões ativas serão encerradas.`
+        );
+        if (!confirmed) return;
+        setGeneratingId(link.id);
+        setError(null);
+        setMessage(null);
+        try {
+            const created = await createBillingLink({ business_id: link.business_id });
+            setCreatedLink(created);
+            await loadLinks(selectedBusinessId);
+            setMessage("Novo link gerado. O link anterior foi revogado.");
+        } catch (err) {
+            const status = (err as { response?: { status?: number } })?.response?.status;
+            setError(
+                status === 403
+                    ? "Você não tem autorização administrativa para esta operação."
+                    : "Não foi possível gerar o novo link. Tente novamente."
+            );
+        } finally {
+            setGeneratingId(null);
+        }
+    };
+
+    // Exclusão LÓGICA (§3.4): nunca apaga fisicamente; o servidor revoga (se
+    // ativo), invalida as sessões e marca deleted_at. Pagamentos e faturas
+    // permanecem intactos.
+    const handleDelete = async (link: BillingLinkRecord) => {
+        const name = businessNameById.get(link.business_id) || "esta empresa";
+        const situation = link.revoked_at ? "Revogado" : "Ativo";
+        const confirmed = window.confirm(
+            `Excluir o link de "${name}"?\n\n` +
+                `Situação atual: ${situation}.\n` +
+                `O registro desaparecerá da listagem principal.\n` +
+                (link.revoked_at ? "" : "O acesso será revogado imediatamente e as sessões ativas serão encerradas.\n") +
+                `Esta operação NÃO apaga pagamentos, faturas ou histórico financeiro.`
+        );
+        if (!confirmed) return;
+        setDeletingId(link.id);
+        setError(null);
+        setMessage(null);
+        try {
+            await deleteBillingLink(link.id);
+            if (createdLink?.id === link.id) setCreatedLink(null);
+            await loadLinks(selectedBusinessId);
+            setMessage("Link excluído da listagem.");
+        } catch {
+            setError("Não foi possível excluir o link. Tente novamente.");
+        } finally {
+            setDeletingId(null);
+        }
+    };
+
     const activeCount = useMemo(
         () => links.filter((link) => !link.revoked_at).length,
         [links]
@@ -176,7 +237,13 @@ export function BillingLinks() {
                 ) : null}
                 {error ? <div className="mt-space-3 text-text-sm text-status-error">{error}</div> : null}
 
-                {createdLink ? <CreatedLinkCard link={createdLink} /> : null}
+                {createdLink ? (
+                    <LinkCreatedDialog
+                        link={createdLink}
+                        businessName={businessNameById.get(createdLink.business_id) || "Empresa"}
+                        onClose={() => setCreatedLink(null)}
+                    />
+                ) : null}
             </Card>
 
             <Card className="border-border-subtle p-space-6">
@@ -235,24 +302,54 @@ export function BillingLinks() {
                                                 {formatDateTime(link.last_access_at) || "—"}
                                             </td>
                                             <td className="px-space-3 py-space-2">
-                                                {isActive ? (
+                                                <div className="flex flex-wrap items-center gap-space-1">
+                                                    {isActive ? (
+                                                        <>
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                onClick={() => void handleGenerateNew(link)}
+                                                                disabled={generatingId === link.id}
+                                                                title="Gera um novo link (o atual é revogado) e abre as opções de cópia"
+                                                            >
+                                                                {generatingId === link.id ? (
+                                                                    <Loader2 className="mr-space-1 h-4 w-4 animate-spin" />
+                                                                ) : (
+                                                                    <RefreshCw className="mr-space-1 h-4 w-4" />
+                                                                )}
+                                                                Gerar novo link / Copiar
+                                                            </Button>
+                                                            <Button
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                className="text-status-error hover:bg-status-error/10"
+                                                                onClick={() => void handleRevoke(link)}
+                                                                disabled={revokingId === link.id}
+                                                            >
+                                                                {revokingId === link.id ? (
+                                                                    <Loader2 className="mr-space-1 h-4 w-4 animate-spin" />
+                                                                ) : (
+                                                                    <Ban className="mr-space-1 h-4 w-4" />
+                                                                )}
+                                                                Revogar
+                                                            </Button>
+                                                        </>
+                                                    ) : null}
                                                     <Button
                                                         variant="ghost"
                                                         size="sm"
                                                         className="text-status-error hover:bg-status-error/10"
-                                                        onClick={() => void handleRevoke(link)}
-                                                        disabled={revokingId === link.id}
+                                                        onClick={() => void handleDelete(link)}
+                                                        disabled={deletingId === link.id}
                                                     >
-                                                        {revokingId === link.id ? (
+                                                        {deletingId === link.id ? (
                                                             <Loader2 className="mr-space-1 h-4 w-4 animate-spin" />
                                                         ) : (
                                                             <Trash2 className="mr-space-1 h-4 w-4" />
                                                         )}
-                                                        Revogar
+                                                        Excluir
                                                     </Button>
-                                                ) : (
-                                                    <span className="text-text-xs text-text-muted">—</span>
-                                                )}
+                                                </div>
                                             </td>
                                         </tr>
                                     );
@@ -266,7 +363,20 @@ export function BillingLinks() {
     );
 }
 
-function CreatedLinkCard({ link }: { link: BillingLinkCreated }) {
+/**
+ * Janela de link recém-gerado (§3.3). O endereço completo (com token) existe
+ * apenas neste momento e no estado da interface — nunca é persistido. Ao fechar,
+ * é descartado.
+ */
+function LinkCreatedDialog({
+    link,
+    businessName,
+    onClose,
+}: {
+    link: BillingLinkCreated;
+    businessName: string;
+    onClose: () => void;
+}) {
     const fullUrl = useMemo(() => {
         if (typeof window === "undefined") return link.path;
         return `${window.location.origin}${link.path}`;
@@ -288,29 +398,52 @@ function CreatedLinkCard({ link }: { link: BillingLinkCreated }) {
     )}`;
 
     return (
-        <div className="mt-space-4 rounded-radius-lg border border-action-primary/30 bg-action-primary/5 p-space-4">
-            <div className="flex items-center gap-space-2 text-text-sm font-semibold text-text-primary">
-                <Link2 className="h-4 w-4 text-action-primary" />
-                Novo link financeiro
-            </div>
-            <div className="mt-space-2 break-all rounded-radius-md border border-border-subtle bg-surface-card p-space-3 text-text-sm text-text-primary">
-                {fullUrl}
-            </div>
-            <div className="mt-space-3 flex flex-wrap gap-space-2">
-                <Button variant="secondary" size="sm" onClick={copy}>
-                    <Copy className="mr-space-1 h-4 w-4" />
-                    {copied ? "Copiado" : "Copiar link"}
-                </Button>
-                <a href={whatsappHref} target="_blank" rel="noopener noreferrer">
-                    <Button variant="secondary" size="sm">
-                        <MessageCircle className="mr-space-1 h-4 w-4" />
-                        Compartilhar no WhatsApp
+        <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-space-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Novo link financeiro"
+        >
+            <div className="w-full max-w-lg rounded-radius-lg border border-border-subtle bg-surface-card p-space-6 shadow-xl">
+                <div className="flex items-start justify-between gap-space-3">
+                    <div className="flex items-center gap-space-2 text-text-lg font-bold text-text-primary">
+                        <Link2 className="h-5 w-5 text-action-primary" />
+                        Novo link financeiro
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={onClose} aria-label="Fechar">
+                        <X className="h-4 w-4" />
                     </Button>
-                </a>
+                </div>
+
+                <div className="mt-space-3 text-text-sm text-text-secondary">
+                    Empresa: <span className="font-semibold text-text-primary">{businessName}</span>
+                </div>
+
+                <div className="mt-space-2 break-all rounded-radius-md border border-border-subtle bg-surface-subtle/40 p-space-3 text-text-sm text-text-primary">
+                    {fullUrl}
+                </div>
+
+                <div className="mt-space-3 flex flex-wrap gap-space-2">
+                    <Button variant="secondary" size="sm" onClick={copy}>
+                        <Copy className="mr-space-1 h-4 w-4" />
+                        {copied ? "Copiado" : "Copiar link"}
+                    </Button>
+                    <a href={whatsappHref} target="_blank" rel="noopener noreferrer">
+                        <Button variant="secondary" size="sm">
+                            <MessageCircle className="mr-space-1 h-4 w-4" />
+                            Enviar pelo WhatsApp
+                        </Button>
+                    </a>
+                    <Button variant="ghost" size="sm" onClick={onClose}>
+                        Fechar
+                    </Button>
+                </div>
+
+                <p className="mt-space-3 text-text-xs text-text-muted">
+                    Guarde este link agora. Ele não poderá ser recuperado depois — para um novo acesso, gere outro
+                    link.
+                </p>
             </div>
-            <p className="mt-space-3 text-text-xs text-text-muted">
-                Guarde este link agora. Ele não poderá ser recuperado depois — para um novo acesso, gere outro link.
-            </p>
         </div>
     );
 }

@@ -83,6 +83,7 @@ export interface BillingLinkRecord {
     created_by: string | null;
     expires_at: string | null;
     revoked_at: string | null;
+    deleted_at: string | null;
     last_access_at: string | null;
     created_at: string | null;
 }
@@ -126,6 +127,17 @@ export async function createBillingLink(payload: { business_id: string; label?: 
 
 export async function revokeBillingLink(id: string): Promise<void> {
     await api.delete(`/billing/links/${id}`);
+}
+
+/**
+ * Exclusão LÓGICA de um link (MELHORIA A — FASE 4.5, §3.4).
+ *
+ * O registro deixa de aparecer na listagem, o acesso é revogado (se ativo) e
+ * as sessões vinculadas são invalidadas. Nunca apaga pagamentos, faturas ou
+ * histórico. A operação é idempotente no servidor.
+ */
+export async function deleteBillingLink(id: string): Promise<void> {
+    await api.delete(`/billing/links/${id}/delete`);
 }
 
 export function getBillingErrorStatus(error: unknown): number | null {
@@ -213,7 +225,7 @@ export interface BillingPaymentRecord {
 }
 
 export interface BillingInvoiceDetail {
-    invoice: BillingInvoiceListRecord & { confirmable: boolean };
+    invoice: BillingInvoiceListRecord & { confirmable: boolean; pix_brcode?: string | null; pix_holder_name?: string | null };
     payments: BillingPaymentRecord[];
 }
 

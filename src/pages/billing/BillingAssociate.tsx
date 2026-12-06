@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, ClipboardCopy, Clock, Loader2, LogOut, ShieldAlert, Wallet } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
+import { PixQrCode } from "../../components/billing/PixQrCode";
 import logo from "../../assets/logo-transparent.png";
 import {
     BILLING_INVOICE_STATUS_LABELS,
@@ -340,14 +341,21 @@ function FinancialView({ summary, onLogout }: { summary: BillingSummary; onLogou
                             ) : null}
                             {currentInvoice?.pix_brcode ? (
                                 <>
+                                    <PixQrCode
+                                        value={currentInvoice.pix_brcode}
+                                        fileName={`pix-mensalidade-${currentInvoice.competence}.png`}
+                                        amountLabel={formatCurrency(currentInvoice.amount_cents)}
+                                        holderName={settings.payment.pix_holder_name}
+                                        downloadLabel="Baixar QR Code em PNG"
+                                    />
                                     <PixRow
                                         label="Pix Copia e Cola (BR Code)"
                                         value={currentInvoice.pix_brcode}
                                         copyable
                                     />
                                     <p className="text-text-xs text-text-muted">
-                                        Cadeia BR Code válida (padrão EMV com CRC16) para o valor desta mensalidade. A
-                                        imagem do QR Code não é gerada nesta etapa — utilize o código acima ou a chave Pix.
+                                        A imagem acima codifica exatamente este BR Code (padrão EMV com CRC16) para o
+                                        valor desta mensalidade.
                                     </p>
                                 </>
                             ) : null}

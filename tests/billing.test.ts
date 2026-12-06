@@ -36,6 +36,7 @@ import {
   hashBillingIdentifier,
   hashBillingToken,
   isBillingLinkUsable,
+  isBillingPixPayableStatus,
   isBillingSessionActive,
   isChargeableCompetence,
   isSameOriginBillingRequest,
@@ -66,6 +67,27 @@ import {
   isInvoiceSuspensionEligible,
   verifyBillingCronSecret,
 } from '../server/billing.ts';
+
+import QRCodeLib from 'qrcode';
+import jsQrPkg from 'jsqr';
+import pngLib from 'pngjs';
+
+// Decodificacao de QR nos testes (§5.2): comprova a correspondencia exata entre
+// a imagem PNG gerada e a cadeia BR Code original.
+const jsQR = (jsQrPkg as unknown as { default?: unknown }).default ?? jsQrPkg;
+const PNG = (
+  pngLib as unknown as { PNG: { sync: { read(data: Buffer): { data: Uint8Array; width: number; height: number } } } }
+).PNG;
+
+function decodeQrPng(buffer: Buffer): string | null {
+  const png = PNG.sync.read(buffer);
+  const result = (jsQR as (data: Uint8ClampedArray, width: number, height: number) => { data: string } | null)(
+    new Uint8ClampedArray(png.data),
+    png.width,
+    png.height,
+  );
+  return result ? result.data : null;
+}
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -985,4 +1007,213 @@ test('§4.4.2 a rota de cron verifica a chave de ativacao antes de processar', (
   const guardIndex = delinquencyBlock.indexOf('BILLING_DELINQUENCY_CRON_ENABLED');
   const runIndex = delinquencyBlock.indexOf("runBillingDelinquency('automatic'");
   assert.ok(guardIndex >= 0 && runIndex >= 0 && guardIndex < runIndex);
+});
+
+// ===========================================================================
+// FASE 4.5 - MELHORIA A: Links financeiros (§3 e §5.1)
+// ===========================================================================
+
+const billingLinksSource = readFileSync(
+  fileURLToPath(new URL('../src/pages/admin/BillingLinks.tsx', import.meta.url)),
+  'utf8',
+);
+
+// Recorte do bloco de rotas /api/billing/links (da rota de links ate a de settings).
+const linksRouteStart = apiSource.indexOf("if (a === 'links')");
+const linksRouteEnd = apiSource.indexOf("if (a === 'settings')", linksRouteStart);
+const billingLinksRouteBlock = apiSource.slice(
+  linksRouteStart,
+  linksRouteEnd > linksRouteStart ? linksRouteEnd : apiSource.length,
+);
+
+// Recorte da rota DELETE /api/billing/links/:id/delete (exclusao logica).
+const linkDeleteStart = apiSource.indexOf("billingPathSegments[3] === 'delete'");
+const linkRevokeStart = apiSource.indexOf("if (req.method === 'DELETE') {", linkDeleteStart);
+const linkDeleteBlock =
+  linkDeleteStart >= 0
+    ? apiSource.slice(linkDeleteStart, linkRevokeStart > linkDeleteStart ? linkRevokeStart : apiSource.length)
+    : '';
+
+test('§5.1.1/§5.1.2 gerar link exige admin e devolve o endereco completo', () => {
+  assert.ok(billingLinksRouteBlock.includes("requireRole(user, ['admin'])"));
+  assert.ok(billingLinksRouteBlock.includes('path: `/financeiro/${token}`'));
+});
+
+test('§5.1.3/§5.1.4 copiar e compartilhar usam o endereco completo (com token)', () => {
+  assert.ok(billingLinksSource.includes('navigator.clipboard.writeText(fullUrl)'));
+  assert.ok(billingLinksSource.includes('https://wa.me/?text='));
+  assert.ok(billingLinksSource.includes('encodeURIComponent('));
+});
+
+test('§5.1.5/§5.1.6 gerar novo link revoga o anterior e invalida as sessoes', () => {
+  assert.ok(billingLinksRouteBlock.includes("update({ revoked_at: now.toISOString() })"));
+  assert.ok(billingLinksRouteBlock.includes("from('business_payment_sessions')"));
+  assert.ok(billingLinksRouteBlock.includes(".in('link_id', previousIds)"));
+});
+
+test('§5.1.7 link revogado nao gera nova sessao', () => {
+  const now = new Date('2027-02-01T12:00:00Z');
+  assert.equal(isBillingLinkUsable({ id: 'l', business_id: 'b', revoked_at: '2027-01-01T00:00:00Z' }, now), false);
+  assert.equal(isBillingLinkUsable({ id: 'l', business_id: 'b', revoked_at: null }, now), true);
+});
+
+test('§5.1.8/§5.1.9 excluir funciona para link ativo e revogado (logico)', () => {
+  assert.ok(linkDeleteBlock.includes("from('business_payment_links')"));
+  // A rotina nao exige link ativo: qualquer registro pode ser excluido.
+  assert.ok(linkDeleteBlock.includes('wasActive'));
+  assert.ok(linkDeleteBlock.includes('update({ deleted_at: now.toISOString() })'));
+});
+
+test('§5.1.10 link excluido desaparece da listagem principal', () => {
+  assert.ok(billingLinksRouteBlock.includes(".is('deleted_at', null)"));
+});
+
+test('§5.1.11 link excluido nao pode ser utilizado', () => {
+  const now = new Date('2027-02-01T12:00:00Z');
+  assert.equal(
+    isBillingLinkUsable({ id: 'l', business_id: 'b', revoked_at: null, deleted_at: '2027-01-01T00:00:00Z' }, now),
+    false,
+  );
+});
+
+test('§5.1.12 exclusao repetida nao gera inconsistencia (idempotente)', () => {
+  assert.ok(linkDeleteBlock.includes('alreadyDeleted: true'));
+  assert.ok(linkDeleteBlock.includes(".is('deleted_at', null)"));
+});
+
+test('§5.1.13 auditoria registra a exclusao logica', () => {
+  assert.ok(linkDeleteBlock.includes('BILLING_AUDIT_ACTIONS.linkDelete'));
+  assert.ok(linkDeleteBlock.includes("entity: 'link'"));
+  assert.ok(linkDeleteBlock.includes('actorId: user.id'));
+});
+
+test('§5.1.14 faturas e pagamentos permanecem preservados (sem DELETE fisico)', () => {
+  assert.ok(!/\.delete\(\)/.test(linkDeleteBlock));
+  assert.ok(!/from\('business_invoices'\)/.test(linkDeleteBlock));
+  assert.ok(!/from\('invoice_payments'\)/.test(linkDeleteBlock));
+});
+
+test('§5.1.15 usuario sem permissao administrativa nao exclui', () => {
+  assert.ok(billingLinksRouteBlock.includes('await requireAuth(req);'));
+  const authIndex = billingLinksRouteBlock.indexOf("requireRole(user, ['admin'])");
+  const deleteIndex = billingLinksRouteBlock.indexOf("billingPathSegments[3] === 'delete'");
+  assert.ok(authIndex >= 0 && deleteIndex > authIndex, 'guard admin deve preceder a exclusao');
+});
+
+// ===========================================================================
+// FASE 4.5 - MELHORIA B: QR Code Pix (§4 e §5.2)
+// ===========================================================================
+
+const PIX_TEST_KEY = '12345678900';
+const PIX_TEST_HOLDER = 'Tem Aki no Bairro';
+const PIX_TEST_CITY = 'Nova Terra';
+
+function brCodeForCompetence(competence: string, amountCents: number = BILLING_MONTHLY_AMOUNT_CENTS): string {
+  const code = buildPixBrCode({
+    pixKey: PIX_TEST_KEY,
+    holderName: PIX_TEST_HOLDER,
+    holderCity: PIX_TEST_CITY,
+    amountCents,
+    txid: competence.replace('-', ''),
+  });
+  assert.ok(code, 'o BR Code deveria ser gerado');
+  return code as string;
+}
+
+function qrPngFor(code: string): Promise<Buffer> {
+  return QRCodeLib.toBuffer(code, { type: 'png', width: 320, margin: 4, errorCorrectionLevel: 'M' });
+}
+
+test('§5.2.1 geracao de PNG a partir do BR Code existente', async () => {
+  const code = brCodeForCompetence('2027-01');
+  const buffer = await qrPngFor(code);
+  assert.ok(buffer.length > 0);
+  assert.equal(buffer[0], 0x89);
+  assert.equal(buffer.toString('ascii', 1, 4), 'PNG');
+});
+
+test('§5.2.2 o QR Code decodificado corresponde exatamente ao BR Code', async () => {
+  const code = brCodeForCompetence('2027-01');
+  const buffer = await qrPngFor(code);
+  assert.equal(decodeQrPng(buffer), code);
+});
+
+test('§5.2.3 o CRC16 permanece valido no conteudo decodificado', async () => {
+  const code = brCodeForCompetence('2027-03');
+  const buffer = await qrPngFor(code);
+  const decoded = decodeQrPng(buffer);
+  assert.ok(decoded);
+  assert.equal(crc16Ccitt(decoded.slice(0, -4)), decoded.slice(-4));
+});
+
+test('§5.2.4 valor e recebedor correspondem a cobranca', async () => {
+  const code = brCodeForCompetence('2027-01');
+  assert.ok(code.includes('540520.00'));
+  const buffer = await qrPngFor(code);
+  const decoded = decodeQrPng(buffer) || '';
+  assert.ok(decoded.includes('540520.00'));
+  assert.ok(decoded.includes('TEM AKI NO BAIRRO'));
+});
+
+test('§5.2.5 o download produz um PNG valido (data URL do componente)', async () => {
+  const code = brCodeForCompetence('2027-01');
+  const dataUrl = await QRCodeLib.toDataURL(code, { type: 'image/png', width: 320, margin: 4 });
+  assert.ok(dataUrl.startsWith('data:image/png;base64,'));
+  const fromDataUrl = Buffer.from(dataUrl.split(',')[1], 'base64');
+  assert.equal(fromDataUrl[0], 0x89);
+  assert.equal(decodeQrPng(fromDataUrl), code);
+});
+
+test('§5.2.6 o QR Code muda quando muda a cobranca', async () => {
+  const codeA = brCodeForCompetence('2027-01');
+  const codeB = brCodeForCompetence('2027-02');
+  assert.notEqual(codeA, codeB);
+  const decodedA = decodeQrPng(await qrPngFor(codeA));
+  const decodedB = decodeQrPng(await qrPngFor(codeB));
+  assert.equal(decodedA, codeA);
+  assert.equal(decodedB, codeB);
+  assert.notEqual(decodedA, decodedB);
+});
+
+test('§5.2.7 nao ha QR Code para cobrancas pagas ou canceladas', () => {
+  assert.equal(isBillingPixPayableStatus('open'), true);
+  assert.equal(isBillingPixPayableStatus('overdue'), true);
+  assert.equal(isBillingPixPayableStatus('paid'), false);
+  assert.equal(isBillingPixPayableStatus('canceled'), false);
+  assert.equal(isBillingPixPayableStatus('exempt'), false);
+  // O servidor so monta o BR Code em cobrancas abertas/vencidas.
+  assert.ok(apiSource.includes('isBillingPixPayableStatus(effectiveStatus)'));
+});
+
+test('§5.2.8 falha na geracao nao impede o uso do Pix Copia e Cola', () => {
+  const componentSource = readFileSync(
+    fileURLToPath(new URL('../src/components/billing/PixQrCode.tsx', import.meta.url)),
+    'utf8',
+  );
+  // O codigo permanece copiavel mesmo quando a imagem falha.
+  assert.ok(componentSource.includes('navigator.clipboard.writeText(value)'));
+  // Em erro, exibe mensagem discreta e permite nova tentativa, sem quebrar a pagina.
+  assert.ok(componentSource.includes('gerar a imagem do QR Code'));
+  assert.ok(componentSource.includes('Tentar novamente'));
+  assert.ok(!/console\.(log|warn|error)/.test(componentSource));
+});
+
+test('§5.2.9 o conteudo do QR Code nao contem tokens privados', async () => {
+  const token = generateBillingToken();
+  const code = brCodeForCompetence('2027-01');
+  const buffer = await qrPngFor(code);
+  const decoded = decodeQrPng(buffer) || '';
+  assert.ok(!decoded.includes(token));
+  assert.ok(!decoded.includes(hashBillingToken(token)));
+});
+
+test('§5.2.10 o processo de confirmacao de pagamento nao foi alterado', () => {
+  const confirmation = evaluatePaymentConfirmation({ status: 'open', amount_cents: BILLING_MONTHLY_AMOUNT_CENTS });
+  assert.equal(confirmation.confirmable, true);
+  assert.deepEqual(evaluatePaymentConfirmation({ status: 'paid', amount_cents: BILLING_MONTHLY_AMOUNT_CENTS }), {
+    confirmable: false,
+    reason: 'already_paid',
+  });
+  assert.ok(billingServiceSource.includes('confirmBillingPayment'));
+  assert.ok(apiSource.includes("invoiceAction === 'confirm'"));
 });

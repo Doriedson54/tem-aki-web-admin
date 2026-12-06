@@ -11,6 +11,7 @@ import {
 import api from "../../services/api";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
+import { PixQrCode } from "../../components/billing/PixQrCode";
 import type { ApiResponse, Business } from "../../types";
 import {
     BILLING_INVOICE_STATUS_LABELS,
@@ -913,6 +914,29 @@ function InvoiceDetailPanel({
                 </Button>
             </div>
 
+            {invoice.pix_brcode ? (
+                <div className="mt-space-4 rounded-radius-lg border border-border-subtle bg-surface-subtle/40 p-space-4">
+                    <h3 className="text-text-sm font-semibold text-text-primary">Pagamento via Pix</h3>
+                    <PixQrCode
+                        className="mt-space-3"
+                        value={invoice.pix_brcode}
+                        fileName={`pix-mensalidade-${invoice.competence}.png`}
+                        amountLabel={formatCurrency(invoice.amount_cents)}
+                        holderName={invoice.pix_holder_name}
+                        downloadLabel="Baixar QR Code em PNG"
+                    />
+                    <div className="mt-space-3">
+                        <div className="text-text-xs uppercase tracking-wide text-text-secondary">Pix Copia e Cola</div>
+                        <div className="mt-space-1 break-all rounded-radius-md border border-border-subtle bg-surface-card p-space-3 text-text-xs text-text-primary">
+                            {invoice.pix_brcode}
+                        </div>
+                    </div>
+                    <p className="mt-space-2 text-text-xs text-text-muted">
+                        QR Code gerado a partir do mesmo BR Code (EMV/CRC16) exibido acima.
+                    </p>
+                </div>
+            ) : null}
+
             <div className="mt-space-4">
                 <h3 className="text-text-sm font-semibold text-text-primary">Histórico de pagamentos</h3>
                 {payments.length === 0 ? (
@@ -1211,10 +1235,16 @@ function PixSettingsCard() {
                                 {previewBrCode}
                             </div>
                             <p className="mt-space-2 text-text-xs text-text-muted">
-                                Cadeia BR Code válida (EMV/CRC16). A imagem do QR Code não é gerada nesta etapa por não
-                                haver biblioteca codificadora instalada — utilize a chave Pix ou o código acima para
-                                pagar.
+                                Cadeia BR Code válida (EMV/CRC16). A imagem abaixo codifica exatamente este código.
                             </p>
+                            <PixQrCode
+                                className="mt-space-3"
+                                value={previewBrCode}
+                                fileName="pix-mensalidade-exemplo.png"
+                                amountLabel="R$ 20,00"
+                                holderName={form.pix_holder_name}
+                                downloadLabel="Baixar QR Code em PNG"
+                            />
                         </div>
                     ) : null}
                 </>

@@ -65,6 +65,7 @@ import {
   isBillingDelinquencyCronEnabled,
   isBillingInvoiceStatus,
   isBillingLinkUsable,
+  isBillingPixPayableStatus,
   isBillingSessionActive,
   isChargeableCompetence,
   isInvoiceSuspensionEligible,
@@ -3587,7 +3588,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
         const { data: link, error: linkError } = await supabase
           .from('business_payment_links')
-          .select('id, business_id, expires_at, revoked_at')
+          .select('id, business_id, expires_at, revoked_at, deleted_at')
           .eq('token_hash', hashBillingToken(token))
           .maybeSingle();
 
@@ -3698,7 +3699,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
         const { data: link } = await supabase
           .from('business_payment_links')
-          .select('id, business_id, revoked_at, expires_at')
+          .select('id, business_id, revoked_at, expires_at, deleted_at')
           .eq('id', (session as { link_id: string }).link_id)
           .maybeSingle();
 
@@ -3768,7 +3769,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
           // BR Code (Pix Copia e Cola) apenas para faturas pendentes/vencidas (§5/§6).
           const pixBrCode =
-            effectiveStatus === 'open' || effectiveStatus === 'overdue'
+            isBillingPixPayableStatus(effectiveStatus)
               ? buildPixBrCode({
                 pixKey,
                 holderName: pixHolderName,
@@ -3822,9 +3823,11 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
         if (req.method === 'GET') {
           const businessId = getQuery(req, 'businessId');
+          // A listagem principal nunca exibe registros com exclusão lógica (§3.4).
           let query = supabase
             .from('business_payment_links')
-            .select('id, business_id, label, created_by, expires_at, revoked_at, last_access_at, created_at')
+            .select('id, business_id, label, created_by, expires_at, revoked_at, deleted_at, last_access_at, created_at')
+            .is('deleted_at', null)
             .order('created_at', { ascending: false })
             .limit(BILLING_LINK_LIST_LIMIT);
 
@@ -3925,6 +3928,83 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
             success: true,
             data: { ...(data as Record<string, unknown>), token, path: `/financeiro/${token}` },
           });
+        }
+
+        // DELETE /api/billing/links/:id/delete — exclusao LOGICA (§3.4).
+        // Nunca remove fisicamente: revoga (se ativo), invalida as sessoes e marca
+        // deleted_at. Idempotente e seguro contra repeticoes.
+        if (req.method === 'DELETE' && billingPathSegments[3] === 'delete') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+          if (typeof b !== 'string' || !isValidUuid(b)) {
+            return json(res, 400, { success: false, message: 'Link inválido.' });
+          }
+
+          const { data: link, error: linkError } = await supabase
+            .from('business_payment_links')
+            .select('id, business_id, revoked_at, deleted_at')
+            .eq('id', b)
+            .maybeSingle();
+
+          if (linkError) {
+            const resp = supabaseErrorResponse(linkError);
+            return json(res, resp.status, resp.body);
+          }
+          if (!link) {
+            return json(res, 404, { success: false, message: 'Link não encontrado.' });
+          }
+
+          // Idempotencia: se ja foi excluido logicamente, nao repete a operacao.
+          if ((link as { deleted_at?: string | null }).deleted_at) {
+            return json(res, 200, { success: true, data: { id: b, deleted: true, alreadyDeleted: true } });
+          }
+
+          const wasActive = !(link as { revoked_at?: string | null }).revoked_at;
+          const businessId = (link as { business_id?: string | null }).business_id ?? null;
+
+          // 1. Se estiver ativo, revogar imediatamente (§3.4).
+          if (wasActive) {
+            await supabase
+              .from('business_payment_links')
+              .update({ revoked_at: now.toISOString() })
+              .eq('id', b)
+              .is('revoked_at', null);
+          }
+
+          // 2. Invalidar todas as sessoes vinculadas.
+          const { error: sessionsError } = await supabase
+            .from('business_payment_sessions')
+            .update({ revoked_at: now.toISOString() })
+            .eq('link_id', b)
+            .is('revoked_at', null);
+          if (sessionsError) {
+            console.error('[billing] session revoke failed', { error: normalizeSupabaseError(sessionsError) });
+          }
+
+          // 3. Marcar exclusao logica (nunca DELETE fisico).
+          const { error: deleteError } = await supabase
+            .from('business_payment_links')
+            .update({ deleted_at: now.toISOString() })
+            .eq('id', b)
+            .is('deleted_at', null);
+          if (deleteError) {
+            const resp = supabaseErrorResponse(deleteError);
+            return json(res, resp.status, resp.body);
+          }
+
+          // 4. Auditoria sem token (apenas identificadores e estados).
+          await recordBillingAudit({
+            entity: 'link',
+            entityId: b,
+            action: BILLING_AUDIT_ACTIONS.linkDelete,
+            actorId: user.id,
+            before: { business_id: businessId, revoked_at: wasActive ? null : 'revoked' },
+            after: { business_id: businessId, revoked_at: now.toISOString(), deleted_at: now.toISOString() },
+            reason: 'exclusao_logica',
+          });
+
+          return json(res, 200, { success: true, data: { id: b, deleted: true } });
         }
 
         if (req.method === 'DELETE') {
@@ -4352,6 +4432,26 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           const dueDate = typeof row.due_date === 'string' ? row.due_date : null;
           const storedStatus = typeof row.status === 'string' ? row.status : 'open';
           const amountCents = typeof row.amount_cents === 'number' ? row.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS;
+          const effectiveStatus = effectiveInvoiceStatus(storedStatus, dueDate, now);
+
+          // Configuracao Pix atual (somente leitura) para montar o BR Code da cobranca.
+          const { data: pixSettings } = await supabase
+            .from('billing_settings')
+            .select('pix_key, pix_holder_name, pix_holder_city')
+            .maybeSingle();
+          const pixSettingsRow = pixSettings as Record<string, unknown> | null;
+          const pixHolderName = typeof pixSettingsRow?.pix_holder_name === 'string' ? pixSettingsRow.pix_holder_name : null;
+
+          // BR Code (Pix Copia e Cola) apenas para cobrancas abertas/vencidas (§4.5).
+          const pixBrCode = isBillingPixPayableStatus(effectiveStatus)
+            ? buildPixBrCode({
+              pixKey: typeof pixSettingsRow?.pix_key === 'string' ? pixSettingsRow.pix_key : null,
+              holderName: pixHolderName,
+              holderCity: typeof pixSettingsRow?.pix_holder_city === 'string' ? pixSettingsRow.pix_holder_city : null,
+              amountCents,
+              txid: typeof row.competence === 'string' ? row.competence.replace('-', '') : null,
+            })
+            : null;
 
           return json(res, 200, {
             success: true,
@@ -4363,11 +4463,13 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
                 competence: typeof row.competence === 'string' ? row.competence : '',
                 amount_cents: amountCents,
                 due_date: dueDate,
-                status: effectiveInvoiceStatus(storedStatus, dueDate, now),
+                status: effectiveStatus,
                 stored_status: storedStatus,
                 paid_at: typeof row.paid_at === 'string' ? row.paid_at : null,
                 created_at: typeof row.created_at === 'string' ? row.created_at : null,
                 confirmable: evaluatePaymentConfirmation({ status: storedStatus, amount_cents: amountCents }).confirmable,
+                pix_brcode: pixBrCode,
+                pix_holder_name: pixHolderName,
               },
               payments: payments || [],
             },

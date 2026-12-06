@@ -190,6 +190,15 @@ export function formatBillingAmountCents(cents: number): string {
   return normalized.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
+/**
+ * Situações de fatura que aceitam pagamento via Pix (§4.5). Somente faturas em
+ * aberto ou vencidas recebem QR Code / BR Code; cobranças pagas, canceladas,
+ * isentas ou inexistentes nunca exibem QR Code de pagamento.
+ */
+export function isBillingPixPayableStatus(status: unknown): boolean {
+  return status === 'open' || status === 'overdue';
+}
+
 // ---------------------------------------------------------------------------
 // Link e sessao
 // ---------------------------------------------------------------------------
@@ -199,6 +208,8 @@ export type BillingLinkLike = {
   business_id?: string | null;
   revoked_at?: string | null;
   expires_at?: string | null;
+  /** Exclusão lógica (Migration 08): o registro some da listagem e nunca mais gera sessão. */
+  deleted_at?: string | null;
 };
 
 export type BillingSessionLike = {
@@ -209,9 +220,13 @@ export type BillingSessionLike = {
   abs_expires_at?: string | null;
 };
 
-/** O link esta ativo e dentro da validade. */
+/**
+ * O link esta ativo, dentro da validade e NAO foi excluido logicamente.
+ * Links excluidos (§3.4) e revogados nunca sao utilizaveis — nao geram sessao.
+ */
 export function isBillingLinkUsable(link: BillingLinkLike | null | undefined, now: Date): boolean {
   if (!link) return false;
+  if (link.deleted_at) return false;
   if (link.revoked_at) return false;
   if (link.expires_at && new Date(link.expires_at).getTime() <= now.getTime()) return false;
   return true;
@@ -772,6 +787,7 @@ export const BILLING_AUDIT_ACTIONS = {
   businessSuspend: 'billing_suspension',
   businessReactivate: 'billing_reactivation',
   delinquencyRun: 'delinquency_run',
+  linkDelete: 'link_delete',
 } as const;
 
 /**
