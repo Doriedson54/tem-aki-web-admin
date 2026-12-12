@@ -11,7 +11,7 @@
  * Período: temporada natalina temporária.
  */
 import originalLogo from "../assets/logo-transparent.png";
-import christmasLogo from "../assets/logo-transparent-natal.jpg";
+import christmasLogo from "../assets/Tela_Natal.jpeg";
 
 /**
  * Ativa a identidade visual natalina temporária.
