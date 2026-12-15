@@ -334,8 +334,8 @@ test('competencia e datas no fuso America/Fortaleza', () => {
   assert.equal(competenceOf(new Date('2026-12-10T02:00:00Z')), '2026-12');
   assert.equal(competenceOf(new Date('2026-12-10T12:00:00Z')), '2026-12');
   assert.equal(nextCompetence('2026-12'), '2027-01');
-  assert.equal(dueDateForCompetence('2027-01'), '2027-01-15');
-  assert.equal(toleranceEndDate('2027-01'), '2027-01-20');
+  assert.equal(dueDateForCompetence('2027-01'), '2027-01-10');
+  assert.equal(toleranceEndDate('2027-01'), '2027-01-15');
 });
 
 test('firstChargeCompetence usa o mes seguinte com piso em 2027-01', () => {
@@ -346,9 +346,9 @@ test('firstChargeCompetence usa o mes seguinte com piso em 2027-01', () => {
 
 test('effectiveInvoiceStatus deriva atraso sem inventar estados', () => {
   const now = new Date('2027-02-01T12:00:00Z');
-  assert.equal(effectiveInvoiceStatus('open', '2027-01-15', now), 'overdue');
-  assert.equal(effectiveInvoiceStatus('open', '2027-03-15', now), 'open');
-  assert.equal(effectiveInvoiceStatus('paid', '2027-01-15', now), 'paid');
+  assert.equal(effectiveInvoiceStatus('open', '2027-01-10', now), 'overdue');
+  assert.equal(effectiveInvoiceStatus('open', '2027-03-10', now), 'open');
+  assert.equal(effectiveInvoiceStatus('paid', '2027-01-10', now), 'paid');
   assert.equal(effectiveInvoiceStatus('exempt', null, now), 'exempt');
   assert.equal(effectiveInvoiceStatus('desconhecido', null, now), 'open');
 });
@@ -392,12 +392,12 @@ test('§11.1 competencia cobravel nunca e anterior a janeiro de 2027', () => {
 
 // §11.2 - Vencimento no fuso America/Fortaleza
 test('§11.2 vencimento e tolerancia derivam atraso no fuso correto', () => {
-  assert.equal(dueDateForCompetence('2027-01'), '2027-01-15');
-  assert.equal(toleranceEndDate('2027-01'), '2027-01-20');
-  // Fortaleza = UTC-3: 03:00 UTC do dia 16 ja e 00:00 do dia 16 local -> atraso.
-  assert.equal(effectiveInvoiceStatus('open', '2027-01-15', new Date('2027-01-16T03:00:00Z')), 'overdue');
-  // 23:59 do dia 15 local (02:59 UTC do dia 16) ainda esta no prazo.
-  assert.equal(effectiveInvoiceStatus('open', '2027-01-15', new Date('2027-01-16T02:59:00Z')), 'open');
+  assert.equal(dueDateForCompetence('2027-01'), '2027-01-10');
+  assert.equal(toleranceEndDate('2027-01'), '2027-01-15');
+  // Fortaleza = UTC-3: 03:00 UTC do dia 11 ja e 00:00 do dia 11 local -> atraso.
+  assert.equal(effectiveInvoiceStatus('open', '2027-01-10', new Date('2027-01-11T03:00:00Z')), 'overdue');
+  // 23:59 do dia 10 local (02:59 UTC do dia 11) ainda esta no prazo.
+  assert.equal(effectiveInvoiceStatus('open', '2027-01-10', new Date('2027-01-11T02:59:00Z')), 'open');
 });
 
 // §11.3 / §11.4 / §11.5 - Elegibilidade
@@ -582,9 +582,9 @@ test('§7.1 resumo separa pago, pendente e vencido sem contar previsto', () => {
   const report = buildBillingReport(
     '2027-01',
     [
-      { status: 'paid', amount_cents: 2000, due_date: '2027-01-15' },
-      { status: 'open', amount_cents: 2000, due_date: '2027-01-15' },
-      { status: 'open', amount_cents: 2000, due_date: '2027-03-15' },
+      { status: 'paid', amount_cents: 2000, due_date: '2027-01-10' },
+      { status: 'open', amount_cents: 2000, due_date: '2027-01-10' },
+      { status: 'open', amount_cents: 2000, due_date: '2027-03-10' },
       { status: 'exempt', amount_cents: 2000, due_date: null },
     ],
     1,
@@ -600,8 +600,8 @@ test('§7.1 resumo separa pago, pendente e vencido sem contar previsto', () => {
 // ===========================================================================
 // FASE 4.3 - Suspensao e reativacao automatica por inadimplencia (§11)
 //
-// Regras: R$ 20,00/mes, vencimento dia 15, tolerancia ate o dia 20, suspensao
-// financeira a partir do dia 21 (fuso America/Fortaleza). Datas controladas e
+// Regras: R$ 20,00/mes, vencimento dia 10, tolerancia ate o dia 15, suspensao
+// financeira a partir do dia 16 (fuso America/Fortaleza). Datas controladas e
 // dados simulados — nenhuma escrita real no banco de producao.
 // ===========================================================================
 
@@ -643,24 +643,24 @@ const delinquencyBlock = apiSource.slice(
 // Datas e vencimentos
 // ---------------------------------------------------------------------------
 
-test('§4.3.1 dia 15 (vencimento) nao provoca suspensao', () => {
-  const now = new Date('2027-01-15T12:00:00Z');
-  assert.equal(delinquencyStartDate('2027-01'), '2027-01-21');
+test('§4.3.1 dia 10 (vencimento) nao provoca suspensao', () => {
+  const now = new Date('2027-01-10T12:00:00Z');
+  assert.equal(delinquencyStartDate('2027-01'), '2027-01-16');
   assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), now), false);
   const result = evaluateBusinessDelinquency(activeBusiness(), [openInvoice('2027-01')], now);
   assert.equal(result.shouldSuspend, false);
   assert.equal(result.reason, 'no_delinquent_invoice');
 });
 
-test('§4.3.2 dia 20 (fim da tolerancia) ainda nao suspende', () => {
-  const now = new Date('2027-01-20T18:00:00Z');
-  assert.equal(fortalezaDateString(now), '2027-01-20');
+test('§4.3.2 dia 15 (fim da tolerancia) ainda nao suspende', () => {
+  const now = new Date('2027-01-15T18:00:00Z');
+  assert.equal(fortalezaDateString(now), '2027-01-15');
   assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), now), false);
   assert.equal(evaluateBusinessDelinquency(activeBusiness(), [openInvoice('2027-01')], now).shouldSuspend, false);
 });
 
-test('§4.3.3 dia 21 suspende empresa inadimplente elegivel', () => {
-  const now = new Date('2027-01-21T12:00:00Z');
+test('§4.3.3 dia 16 suspende empresa inadimplente elegivel', () => {
+  const now = new Date('2027-01-16T12:00:00Z');
   const result = evaluateBusinessDelinquency(activeBusiness(), [openInvoice('2027-01')], now);
   assert.equal(result.shouldSuspend, true);
   assert.equal(result.reason, 'ok');
@@ -668,19 +668,39 @@ test('§4.3.3 dia 21 suspende empresa inadimplente elegivel', () => {
 });
 
 test('§4.3.4 mudanca de mes e ano reposiciona a competencia responsavel', () => {
-  // Virada de ano: 20/12/2026 ainda nao; 21/12/2026 ja suspende a competencia 2026-12.
-  assert.equal(isInvoiceSuspensionEligible(openInvoice('2026-12'), new Date('2026-12-20T18:00:00Z')), false);
-  assert.equal(isInvoiceSuspensionEligible(openInvoice('2026-12'), new Date('2026-12-21T18:00:00Z')), true);
+  // Virada de ano: 15/12/2026 ainda nao; 16/12/2026 ja suspende a competencia 2026-12.
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2026-12'), new Date('2026-12-15T18:00:00Z')), false);
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2026-12'), new Date('2026-12-16T18:00:00Z')), true);
   // 2027-01 nao esta vencida durante dezembro/2026.
   assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2026-12-25T12:00:00Z')), false);
-  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2027-01-21T12:00:00Z')), true);
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2027-01-16T12:00:00Z')), true);
 });
 
-test('§4.3.5 o corte do dia 21 respeita o fuso America/Fortaleza', () => {
-  // 02:00 UTC do dia 21 = 23:00 do dia 20 em Fortaleza (UTC-3) -> ainda em tolerancia.
-  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2027-01-21T02:00:00Z')), false);
-  // 03:00 UTC do dia 21 = 00:00 do dia 21 em Fortaleza -> elegivel.
-  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2027-01-21T03:00:00Z')), true);
+test('§4.3.4b virada de mes em fevereiro e meses de 30/31 dias mantem as datas', () => {
+  // Fevereiro (28 dias em 2027): vencimento dia 10, tolerancia ate 15, suspensao dia 16.
+  assert.equal(dueDateForCompetence('2027-02'), '2027-02-10');
+  assert.equal(toleranceEndDate('2027-02'), '2027-02-15');
+  assert.equal(delinquencyStartDate('2027-02'), '2027-02-16');
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-02'), new Date('2027-02-15T18:00:00Z')), false);
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-02'), new Date('2027-02-16T18:00:00Z')), true);
+  // Mes de 31 dias (marco): nao desloca as datas.
+  assert.equal(dueDateForCompetence('2027-03'), '2027-03-10');
+  assert.equal(toleranceEndDate('2027-03'), '2027-03-15');
+  assert.equal(delinquencyStartDate('2027-03'), '2027-03-16');
+  // Mes de 30 dias (abril): idem.
+  assert.equal(dueDateForCompetence('2027-04'), '2027-04-10');
+  assert.equal(toleranceEndDate('2027-04'), '2027-04-15');
+  assert.equal(delinquencyStartDate('2027-04'), '2027-04-16');
+  // Virada de fevereiro para marco: a competencia reposiciona no dia 1.
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-02'), new Date('2027-03-01T12:00:00Z')), true);
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-03'), new Date('2027-03-01T12:00:00Z')), false);
+});
+
+test('§4.3.5 o corte do dia 16 respeita o fuso America/Fortaleza', () => {
+  // 02:00 UTC do dia 16 = 23:00 do dia 15 em Fortaleza (UTC-3) -> ainda em tolerancia.
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2027-01-16T02:00:00Z')), false);
+  // 03:00 UTC do dia 16 = 00:00 do dia 16 em Fortaleza -> elegivel.
+  assert.equal(isInvoiceSuspensionEligible(openInvoice('2027-01'), new Date('2027-01-16T03:00:00Z')), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -917,7 +937,7 @@ test('§4.3.20 confirmacao de pagamento e reativacao mantem consistencia', () =>
   assert.equal((audit.after as Record<string, unknown>).origin, 'manual');
   assert.ok(!/token|pix_key|secret|password|credential/i.test(JSON.stringify(audit)));
   assert.equal(BILLING_SUSPENSION_LIFECYCLE_REASON.length > 0, true);
-  assert.equal(BILLING_SUSPENSION_DAY, 21);
+  assert.equal(BILLING_SUSPENSION_DAY, 16);
 });
 
 // ===========================================================================
@@ -980,6 +1000,53 @@ test('§4.3.24 reativacao financeira restaura a exibicao publica e limpa a suspe
   );
   assert.equal(result.shouldReactivate, true);
   assert.equal(result.restoreStatus, 'active');
+});
+
+// ---------------------------------------------------------------------------
+// Regra atualizada: vencimento dia 10, tolerancia ate o dia 15, suspensao dia 16
+// ---------------------------------------------------------------------------
+
+test('§4.3.25 pagamento confirmado dentro da tolerancia nao suspende', () => {
+  // Vencimento dia 10, tolerancia ate o dia 15. Pagamento quitado no dia 14.
+  const within = new Date('2027-01-14T12:00:00Z');
+  const invoices = [openInvoice('2027-01', { status: 'paid' })];
+  assert.equal(isInvoiceSuspensionEligible(invoices[0], within), false);
+  assert.equal(collectDelinquentCompetences(invoices, within).length, 0);
+  assert.equal(evaluateBusinessDelinquency(activeBusiness(), invoices, within).shouldSuspend, false);
+  // No dia 16 (apos a tolerancia), a fatura quitada continua fora da inadimplencia.
+  assert.equal(
+    evaluateBusinessDelinquency(activeBusiness(), invoices, new Date('2027-01-16T12:00:00Z')).shouldSuspend,
+    false,
+  );
+});
+
+test('§4.3.26 faturas e pagamentos historicos permanecem preservados', () => {
+  // A geracao usa upsert com ON CONFLICT DO NOTHING: faturas existentes nunca sao
+  // reescritas (vencimento historico preservado).
+  assert.ok(apiSource.includes("upsert(rows, { onConflict: 'business_id,competence', ignoreDuplicates: true })"));
+  // A migration de vencimento nao altera faturas nem pagamentos ja registrados.
+  const migration = readFileSync(
+    fileURLToPath(new URL('../supabase/migrations/09_billing_due_day_10.sql', import.meta.url)),
+    'utf8',
+  );
+  assert.ok(!/update\s+public\.business_invoices/i.test(migration));
+  assert.ok(!/update\s+public\.invoice_payments/i.test(migration));
+});
+
+test('§4.3.27 configuracao persistida do banco e alinhada e tem precedencia sobre os padroes', () => {
+  // A API usa billing_settings quando presente, com fallback para as constantes.
+  assert.ok(apiSource.includes("typeof settings.due_day === 'number' ? settings.due_day : BILLING_DUE_DAY"));
+  assert.ok(
+    apiSource.includes("typeof settings.suspension_day === 'number' ? settings.suspension_day : BILLING_SUSPENSION_DAY"),
+  );
+  // A migration recompõe os CHECK constraints e migra o registro singleton.
+  const migration = readFileSync(
+    fileURLToPath(new URL('../supabase/migrations/09_billing_due_day_10.sql', import.meta.url)),
+    'utf8',
+  );
+  assert.ok(/due_day\s*=\s*10/.test(migration));
+  assert.ok(/tolerance_days\s*=\s*5/.test(migration));
+  assert.ok(/suspension_day\s*=\s*16/.test(migration));
 });
 
 // ===========================================================================

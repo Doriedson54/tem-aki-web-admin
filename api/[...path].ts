@@ -3305,7 +3305,7 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       // FASE 4.3 — Rotina de inadimplência (suspensão e reativação financeiras)
       //
       // Centralizada e idempotente: identifica empresas com débito vencido fora
-      // da tolerância (a partir do dia 21, fuso America/Fortaleza) e que ainda
+      // da tolerância (a partir do dia 16, fuso America/Fortaleza) e que ainda
       // NÃO estejam suspensas financeiramente, além de empresas suspensas que já
       // não possuem débito e podem ser reativadas. As gravações usam atualização
       // condicional (uma única instrução atômica por empresa), o que impede

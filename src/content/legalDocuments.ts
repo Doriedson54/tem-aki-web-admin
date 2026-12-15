@@ -112,11 +112,11 @@ export const termsOfServiceDocument: LegalDocument = {
         },
         {
           type: "paragraph",
-          text: "A partir de janeiro de 2027, está prevista a cobrança de mensalidade para manutenção dos cadastros ativos. Para os estabelecimentos já cadastrados, o primeiro vencimento ocorre em 15/01/2027.",
+          text: "A partir de janeiro de 2027, está prevista a cobrança de mensalidade para manutenção dos cadastros ativos. Para os estabelecimentos já cadastrados, o primeiro vencimento ocorre em 10/01/2027.",
         },
         {
           type: "paragraph",
-          text: "Novos cadastros realizados durante o período de cobrança permanecem gratuitos até o próximo dia 15 seguinte à data do cadastro, quando passa a valer a mensalidade.",
+          text: "Novos cadastros realizados durante o período de cobrança permanecem gratuitos até o próximo dia 10 seguinte à data do cadastro, quando passa a valer a mensalidade.",
         },
       ],
     },
@@ -126,7 +126,7 @@ export const termsOfServiceDocument: LegalDocument = {
       blocks: [
         {
           type: "paragraph",
-          text: "O valor da mensalidade é de R$ 25,00 (vinte e cinco reais) por estabelecimento.",
+          text: "O valor da mensalidade é de R$ 20,00 (vinte reais) por estabelecimento.",
         },
         {
           type: "paragraph",
@@ -144,7 +144,7 @@ export const termsOfServiceDocument: LegalDocument = {
       blocks: [
         {
           type: "paragraph",
-          text: "O vencimento da mensalidade ocorre no dia 15 de cada mês.",
+          text: "O vencimento da mensalidade ocorre no dia 10 de cada mês.",
         },
         {
           type: "paragraph",
@@ -152,7 +152,7 @@ export const termsOfServiceDocument: LegalDocument = {
         },
         {
           type: "paragraph",
-          text: "A partir do dia 21, em caso de inadimplência, a visibilidade pública do cadastro poderá ser suspensa.",
+          text: "A partir do dia 16, em caso de inadimplência, a visibilidade pública do cadastro poderá ser suspensa.",
         },
         {
           type: "paragraph",

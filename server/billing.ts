@@ -15,10 +15,12 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 export const BILLING_TIME_ZONE = 'America/Fortaleza';
 
 // Regras comerciais aprovadas (Migration 06 / §3).
+// Vencimento dia 10; tolerancia de 5 dias corridos (ate o dia 15 inclusive);
+// suspensao financeira a partir do dia 16 (fuso America/Fortaleza).
 export const BILLING_MONTHLY_AMOUNT_CENTS = 2000;
-export const BILLING_DUE_DAY = 15;
+export const BILLING_DUE_DAY = 10;
 export const BILLING_TOLERANCE_DAYS = 5;
-export const BILLING_SUSPENSION_DAY = 21;
+export const BILLING_SUSPENSION_DAY = 16;
 export const BILLING_START_COMPETENCE = '2027-01';
 
 // Sessao privada: 30 min de inatividade e 30 dias absolutos.
@@ -153,12 +155,12 @@ export function firstChargeCompetence(registrationDate: Date): string {
   return compareCompetence(candidate, BILLING_START_COMPETENCE) < 0 ? BILLING_START_COMPETENCE : candidate;
 }
 
-/** Vencimento (dia 15) da competencia informada, como data local. */
+/** Vencimento (dia 10) da competencia informada, como data local. */
 export function dueDateForCompetence(competence: string): string {
   return `${competence}-${String(BILLING_DUE_DAY).padStart(2, '0')}`;
 }
 
-/** Fim da tolerancia (dia 15 + 5 = dia 20), inclusive (§3). */
+/** Fim da tolerancia (dia 10 + 5 = dia 15), inclusive (§3). */
 export function toleranceEndDate(competence: string): string {
   const day = BILLING_DUE_DAY + BILLING_TOLERANCE_DAYS;
   return `${competence}-${String(day).padStart(2, '0')}`;
@@ -831,7 +833,7 @@ export const BILLING_SUSPENSION_LIFECYCLE_REASON =
 
 export type BillingDelinquencyOrigin = 'automatic' | 'manual';
 
-/** Primeiro dia em que a inadimplência de uma competência autoriza suspensão (dia 21). */
+/** Primeiro dia em que a inadimplência de uma competência autoriza suspensão (dia 16). */
 export function delinquencyStartDate(competence: string): string {
   return `${competence}-${String(BILLING_SUSPENSION_DAY).padStart(2, '0')}`;
 }
@@ -849,8 +851,8 @@ export function isChargeableInvoiceStatus(status: unknown): boolean {
 
 /**
  * Fatura apta a justificar suspensão: precisa estar não quitada e a data local
- * já precisa ter ultrapassado o prazo de tolerância (dia 20), ou seja, a partir
- * do dia 21 da competência. Nunca suspende no vencimento nem na tolerância.
+ * já precisa ter ultrapassado o prazo de tolerância (dia 15), ou seja, a partir
+ * do dia 16 da competência. Nunca suspende no vencimento nem na tolerância.
  */
 export function isInvoiceSuspensionEligible(invoice: BillingChargeableInvoice | null | undefined, now: Date): boolean {
   if (!invoice) return false;

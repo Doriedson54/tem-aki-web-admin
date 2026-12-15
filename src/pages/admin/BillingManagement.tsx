@@ -641,9 +641,9 @@ function DelinquencyControlCard() {
                 </Button>
             </div>
             <p className="mt-space-1 text-text-sm text-text-secondary">
-                Suspensão financeira a partir do dia 21 quando há mensalidade vencida e não quitada (fuso
-                America/Fortaleza). Empresas suspensas administrativamente, desativadas ou encerradas não são
-                reativadas por esta rotina.
+                Suspensão financeira a partir do dia 16 quando há mensalidade vencida (vencimento dia 10,
+                tolerância até o dia 15) e não quitada (fuso America/Fortaleza). Empresas suspensas
+                administrativamente, desativadas ou encerradas não são reativadas por esta rotina.
             </p>
 
             {loading ? (

@@ -38,7 +38,7 @@ terá um módulo financeiro de **mensalidade de R$ 20,00 por negócio**, com:
   (bearer), criado e enviado manualmente pelo administrador.
 - **Pagamento por Pix** (chave + **QR Code BR Code/EMV válido**), **confirmação MANUAL** pelo
   administrador após conferir o crédito no extrato bancário. **Sem gateway** na primeira versão.
-- **Regras:** vencimento dia 15, tolerância até dia 20, **suspensão a partir do dia 21**.
+- **Regras:** vencimento dia 10, tolerância até dia 15, **suspensão a partir do dia 16**.
 - **Reativação manual** (não automática) após pagamento de inadimplência.
 - **Relatório financeiro geral** central no painel administrativo (indicadores, filtros,
   exportação CSV + impressão/PDF). **Não é secundário.**
@@ -76,9 +76,9 @@ vinculado ao `business_id`**. Preservado nesta especificação.
 | Quantidade de anúncios | **Uma mensalidade por negócio**, independente de anúncios/serviços |
 | Vários negócios | Cada negócio paga a **sua própria** mensalidade |
 | Início da cobrança | **01/01/2027** (competência `2027-01`) |
-| Vencimento | **Dia 15** de cada mês |
-| Tolerância | **5 dias corridos** (até o dia 20) |
-上| Suspensão por inadimplência | **A partir do dia 21** |
+| Vencimento | **Dia 10** de cada mês |
+| Tolerância | **5 dias corridos** (até o dia 15) |
+| Suspensão por inadimplência | **A partir do dia 16** |
 | Reativação por pagamento | **Manual pelo administrador** (não automática) |
 | Pagamento inicial | **Pix** |
 | Gateway | **Não utilizar** na primeira versão |
@@ -96,10 +96,9 @@ vinculado ao `business_id`**. Preservado nesta especificação.
 
 **Fuso horário oficial:** `America/Fortaleza`.
 
-**Documentos legais (não alterar agora):** o valor em
+**Documentos legais (valor alinhado):** o valor em
 [legalDocuments.ts](file:///c:/Projetos/Tem_Aki_no_Bairro/src/content/legalDocuments.ts#L123-L190)
-ainda é **R$ 25,00**; as datas (dia 15 / tolerância até 20 / suspensão a partir do 21) já estão
-coerentes. Ver §3.11 e §13.
+já está em **R$ 20,00** (alinhado à regra vigente); as datas (dia 10 / tolerância até 15 / suspensão a partir do 16) estão coerentes. Ver §3.11 e §13.
 
 ---
 
@@ -169,8 +168,8 @@ coerentes. Ver §3.11 e §13.
 
 ### 3.5 Datas e horários **[OBRIGATÓRIO]**
 - **`due_date` armazenada como `DATE`** (sem horário artificial como `23:59:59`).
-- Regras de negócio em `America/Fortaleza`: **vencimento dia 15**, **tolerância até o dia 20
-  (inclusive)**, **suspensão a partir do dia 21**.
+- Regras de negócio em `America/Fortaleza`: **vencimento dia 10**, **tolerância até o dia 15
+  (inclusive)**, **suspensão a partir do dia 16**.
 - A lógica deve funcionar corretamente na **virada do mês e do ano**.
 - A **confirmação do pagamento** usa **horário gerado pelo servidor** (`confirmed_at timestamptz`).
 - A **data efetiva do crédito bancário** (quando informada) é registrada em **campo separado**
@@ -210,7 +209,7 @@ coerentes. Ver §3.11 e §13.
 - **Geração de faturas mantida sob demanda, com operação idempotente.**
 - **Garantia** de que uma mesma empresa **não** receba duas faturas para a mesma competência
   (**restrição única** + `ON CONFLICT`).
-- **Rotina diária protegida** para inadimplência/suspensão a partir do dia 21 (idempotente,
+- **Rotina diária protegida** para inadimplência/suspensão a partir do dia 16 (idempotente,
   auditável e segura).
 - Geração de faturas e rotina de suspensão são **responsabilidades distintas**. (§5 e §7)
 - **Antes de definir a implementação da rotina agendada, verificar** **[PENDÊNCIA]**:
@@ -256,18 +255,17 @@ coerentes. Ver §3.11 e §13.
 - **Não** misturar endpoints **públicos** de troca de token com endpoints **autenticados** da
   área financeira. (§14)
 
-### 3.11 Documentos legais **[APROVADO]** **[PENDÊNCIA]**
+### 3.11 Documentos legais **[APROVADO]** **[PARCIALMENTE CONCLUÍDO]**
 Registrar como **etapa obrigatória e separada**, antes do lançamento da cobrança:
-- Atualizar o valor de **R$ 25,00 → R$ 20,00** nos documentos legais;
+- Atualizar o valor de **R$ 25,00 → R$ 20,00** nos documentos legais (**concluído** — documentos já em R$ 20,00);
 - Revisar os **termos de serviço**;
 - Revisar a **política de privacidade**;
 - Conferir a descrição da **taxa de manutenção**;
-- Conferir as regras de **vencimento e tolerância** (dia 15 / até 20);
-- Conferir as regras de **suspensão** (a partir do 21);
+- Conferir as regras de **vencimento e tolerância** (dia 10 / até 15);
+- Conferir as regras de **suspensão** (a partir do 16);
 - Verificar a **transparência** sobre pagamentos e **confirmação manual**.
-- **Não alterar** os documentos legais nesta fase documental (o registro da pendência é o único
-  tratamento admitido). A atualização legal será executada em **etapa específica** antes de
-  **01/01/2027**.
+- A **atualização de valor** nos documentos legais já está aplicada; a **revisão jurídica formal** dos
+  textos permanece como **etapa específica** antes de **01/01/2027**.
 
 ---
 
@@ -286,11 +284,11 @@ Notações: `PK` chave primária · `FK` chave estrangeira · `NN` NOT NULL · `
 |---|---|
 | **Nome** | `billing_settings` |
 | **Finalidade** | Guardar parâmetros do módulo e os dados da chave Pix (BR Code). |
-| **Campos / Tipo / Obrig. / Chave** | `id` uuid PK NN (linha única) · `pix_key_type` text NN (`cpf\|cnpj\|email\|phone\|random`) · `pix_key` text NN · `pix_holder_name` text NN · `pix_holder_city` text NN (exigido pelo BR Code) · `amount_cents` int NN default 2000 · `due_day` smallint NN default 15 · `tolerance_days` smallint NN default 5 · `suspension_day` smallint NN default 21 · `instructions` text · `updated_at` timestamptz NN · `updated_by` uuid FK→`profiles.id` |
+| **Campos / Tipo / Obrig. / Chave** | `id` uuid PK NN (linha única) · `pix_key_type` text NN (`cpf\|cnpj\|email\|phone\|random`) · `pix_key` text NN · `pix_holder_name` text NN · `pix_holder_city` text NN (exigido pelo BR Code) · `amount_cents` int NN default 2000 · `due_day` smallint NN default 10 · `tolerance_days` smallint NN default 5 · `suspension_day` smallint NN default 16 · `instructions` text · `updated_at` timestamptz NN · `updated_by` uuid FK→`profiles.id` |
 | **FK** | `updated_by` → `profiles(id)` |
 | **Índices** | PK suficiente (tabela singleton). |
 | **UNIQUE** | Garantir **linha única** (PK fixa ou coluna `singleton boolean` com `CHECK`). |
-| **Integridade** | `CHECK (amount_cents = 2000)`; `CHECK (due_day between 1 and 28)`; `CHECK (suspension_day > due_day)`. |
+| **Integridade** | `CHECK (amount_cents = 2000)`; `CHECK (due_day = 10)`; `CHECK (tolerance_days = 5)`; `CHECK (suspension_day = 16)`. |
 | **Exclusão** | **Proibida**; alterar por UPDATE com auditoria. |
 | **Dados sensíveis / acesso** | Chave Pix **não é segredo**, mas só aparece na **área financeira autorizada** (admin/sessão). **Nunca** em endpoint/página pública. |
 
@@ -410,7 +408,7 @@ de um negócio sobre o financeiro). Só as **sessões** usam `on delete cascade`
 
 ### 5.1 Regra base
 - **Uma mensalidade por negócio elegível por competência (`YYYY-MM`)**, valor `R$ 20,00`.
-- **Primeira competência:** `2027-01`, vencimento **15/01/2027**.
+- **Primeira competência:** `2027-01`, vencimento **10/01/2027**.
 - **Sem retroatividade:** competências anteriores a `2027-01` **não** são geradas.
 
 ### 5.2 Elegibilidade (não presumir que todo cadastro é elegível)
@@ -507,10 +505,10 @@ Dados do pagador (quando disponíveis) · **Data/hora (servidor)** · Administra
 ## 7. REGRAS DE INADIMPLÊNCIA
 
 ### 7.1 Interpretação exata das datas (`America/Fortaleza`) **[APROVADO]**
-- **Vencimento:** dia **15**. `due_date` é **`DATE`** (§3.5). A fatura fica `overdue` **após** o
-  dia 15 (a partir do dia 16).
-- **Tolerância:** até o **dia 20 (inclusive)**. **Não há suspensão antes do dia 21.**
-- **Suspensão:** **a partir do dia 21** (00:00 local), se ainda `open/overdue`.
+- **Vencimento:** dia **10**. `due_date` é **`DATE`** (§3.5). A fatura fica `overdue` **após** o
+  dia 10 (a partir do dia 11).
+- **Tolerância:** até o **dia 15 (inclusive)**. **Não há suspensão antes do dia 16.**
+- **Suspensão:** **a partir do dia 16** (00:00 local), se ainda `open/overdue`.
 - Deve funcionar corretamente na **virada do mês e do ano**.
 
 ### 7.2 Situações da fatura
@@ -518,7 +516,7 @@ Dados do pagador (quando disponíveis) · **Data/hora (servidor)** · Administra
 `canceled` (cancelamento justificado + auditoria).
 
 ### 7.3 Rotina diária de inadimplência **[APROVADO]** **[PENDÊNCIA]**
-- **Rotina diária protegida** que marca `overdue` e aplica a suspensão a partir do dia 21.
+- **Rotina diária protegida** que marca `overdue` e aplica a suspensão a partir do dia 16.
 - **Idempotente**, **auditável** e **segura**; **separada** da geração de faturas (§3.8).
 - **Antes de implementar**, verificar Vercel/Cron e limites (§3.8). Enquanto o cron não estiver
   confirmado, a rotina pode ser acionada por endpoint **protegido** (admin) ou por cron — decisão
@@ -871,7 +869,7 @@ de sessão. Nomes finais: **recurso `billing`** com **caminho frontend `/finance
    criada no mês → **primeira cobrança na competência seguinte**.
 3. **Confirmação de pagamento:** concorrência/duplo clique → **1 quitação**; repetição idempotente;
    **valor ≠ fatura → não quita**.
-4. **Vencimento/inadimplência:** simular dia 15/20/21 (e virada de mês/ano) no fuso → transições corretas.
+4. **Vencimento/inadimplência:** simular dia 10/15/16 (e virada de mês/ano) no fuso → transições corretas.
 5. **Ciclo de vida:** suspensão financeira **preserva** o estado anterior; **reativação manual**;
    empresa inativa por outro motivo **não** é tratada como inadimplência.
 6. **Integridade relacional:** tentar gravar pagamento com `business_id` ≠ empresa da fatura →
@@ -921,7 +919,7 @@ temporária** (mensagens adequadas, sem vazar detalhes internos).
    mitigado por **preservação do estado anterior** (§4.7).
 5. **Ausência de libs de PDF/Excel/QR** — decisão de dependências (§19).
 6. **Interceptor de 401** no frontend pode interferir no fluxo público — §9.5. **[PENDÊNCIA]**
-7. **Divergência de valor nos Termos (R$25)** — §3.11.
+7. **Divergência de valor nos Termos (R$25)** — **resolvida** (§3.11): documentos legais alinhados a R$ 20,00.
 8. **Pagamentos sem identificação/divergentes** — resolvidos por **conferência humana** (§6.4).
 9. **Fuso horário** — `America/Fortaleza` em toda a régua; `due_date` como `DATE`.
 
@@ -948,7 +946,7 @@ Ver §8.3 (consultas de catálogo somente leitura) e §3.8 (Vercel/Cron). Enquan
 4. **Rotina agendada (Cron):** implantar agora ou manter acionamento protegido até segunda ordem —
    depende da verificação da Vercel. (§3.8/§5.6/§7.3)
 5. **Nas respostas do relatório:** formato exato do CSV (separador/colunas). (§12.4)
-6. **Fase dos documentos legais:** agendamento da etapa de atualização (R$25→R$20) e revisão jurídica. (§3.11)
+6. **Fase dos documentos legais:** valor atualizado para **R$ 20,00** (**concluído**); permanece apenas a revisão jurídica formal dos textos. (§3.11)
 
 ---
 
