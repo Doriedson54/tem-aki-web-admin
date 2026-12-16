@@ -24,6 +24,8 @@ import {
     listBillingInvoices,
     previewBillingDelinquency,
     previewBillingInvoices,
+    previewBillingReprocess,
+    reprocessBillingInvoices,
     runBillingDelinquency,
     updateBillingSettings,
     type BillingAdminSettings,
@@ -35,6 +37,8 @@ import {
     type BillingInvoiceListPage,
     type BillingInvoiceStatus,
     type BillingPixConfigPayload,
+    type BillingReprocessPreview,
+    type BillingReprocessResult,
     type BillingReport,
 } from "../../services/billing";
 
@@ -520,6 +524,15 @@ export function BillingManagement() {
 
             <DelinquencyControlCard />
 
+            <ReprocessControlCard
+                competence={competence}
+                onReprocessed={() => {
+                    void loadReport(competence);
+                    void loadInvoices(competence, filters, 1);
+                    setPage(1);
+                }}
+            />
+
             <PixSettingsCard />
         </div>
     );
@@ -845,6 +858,174 @@ function DelinquencyControlCard() {
                     </div>
                 </>
             )}
+        </Card>
+    );
+}
+
+/**
+ * Reprocessamento administrativo de mensalidades por competência (FASE 4.6).
+ *
+ * Corrige cobranças gravadas com vencimento antigo após uma mudança legítima da
+ * regra comercial. A prévia não altera nada; a execução exige que o
+ * administrador digite a própria competência para confirmar, é transacional no
+ * servidor e é registrada na auditoria. Somente cobranças EM ABERTO/VENCIDAS,
+ * sem pagamento confirmado, são canceladas logicamente e substituídas.
+ */
+function ReprocessControlCard({ competence, onReprocessed }: { competence: string; onReprocessed: () => void }) {
+    const [preview, setPreview] = useState<BillingReprocessPreview | null>(null);
+    const [previewLoading, setPreviewLoading] = useState(false);
+    const [reprocessing, setReprocessing] = useState(false);
+    const [confirmation, setConfirmation] = useState("");
+    const [result, setResult] = useState<BillingReprocessResult | null>(null);
+    const [error, setError] = useState<string | null>(null);
+
+    useEffect(() => {
+        setPreview(null);
+        setResult(null);
+        setConfirmation("");
+        setError(null);
+    }, [competence]);
+
+    const handlePreview = async () => {
+        setPreviewLoading(true);
+        setError(null);
+        setResult(null);
+        try {
+            const data = await previewBillingReprocess(competence);
+            setPreview(data);
+        } catch (err) {
+            setError(getErrorMessage(err, "Não foi possível gerar a prévia do reprocessamento."));
+        } finally {
+            setPreviewLoading(false);
+        }
+    };
+
+    const confirmationMatches = confirmation.trim() === competence;
+    const canReprocess = preview !== null && preview.changesRequired && preview.blockedCount === 0;
+
+    const handleReprocess = async () => {
+        if (!preview) return;
+        if (!confirmationMatches) {
+            setError(`Para confirmar, digite a competência "${competence}".`);
+            return;
+        }
+        setReprocessing(true);
+        setError(null);
+        setResult(null);
+        try {
+            const data = await reprocessBillingInvoices(competence, competence);
+            setResult(data);
+            setPreview(null);
+            setConfirmation("");
+            onReprocessed();
+        } catch (err) {
+            setError(getErrorMessage(err, "Não foi possível reprocessar as mensalidades."));
+        } finally {
+            setReprocessing(false);
+        }
+    };
+
+    return (
+        <Card className="border-border-subtle p-space-6">
+            <div className="flex items-center gap-space-2">
+                <RefreshCw className="h-5 w-5 text-action-primary" />
+                <h2 className="text-text-lg font-bold text-text-primary">Reprocessar mensalidades</h2>
+            </div>
+            <p className="mt-space-1 text-text-sm text-text-secondary">
+                Corrige as mensalidades de uma competência quando a regra de vencimento é alterada. Somente cobranças em
+                aberto ou vencidas, sem pagamento confirmado, são canceladas logicamente e substituídas por novas
+                cobranças com o vencimento vigente. Cobranças pagas são preservadas e nada é excluído.
+            </p>
+
+            <div className="mt-space-4 flex flex-wrap gap-space-2">
+                <Button variant="secondary" onClick={() => void handlePreview()} disabled={previewLoading || reprocessing}>
+                    {previewLoading ? (
+                        <Loader2 className="mr-space-2 h-4 w-4 animate-spin" />
+                    ) : (
+                        <Search className="mr-space-2 h-4 w-4" />
+                    )}
+                    Gerar prévia
+                </Button>
+            </div>
+
+            {preview ? (
+                <div className="mt-space-4 rounded-radius-lg border border-border-subtle bg-surface-subtle/40 p-space-4">
+                    <div className="text-text-sm font-semibold text-text-primary">
+                        Prévia — competência {competenceLabel(preview.competence)}
+                    </div>
+                    <div className="mt-space-3 grid grid-cols-2 gap-space-3 md:grid-cols-4">
+                        <PreviewStat label="Total existente" value={String(preview.total)} />
+                        <PreviewStat label="Em aberto" value={String(preview.openCount)} />
+                        <PreviewStat label="Vencidas" value={String(preview.overdueCount)} />
+                        <PreviewStat label="Elegíveis" value={String(preview.eligibleCount)} />
+                        <PreviewStat label="Pagas (preservadas)" value={String(preview.paidCount)} />
+                        <PreviewStat label="Canceladas" value={String(preview.canceledCount)} />
+                        <PreviewStat label="Vencimento atual" value={formatDateOnly(preview.currentDueDate)} />
+                        <PreviewStat label="Novo vencimento" value={formatDateOnly(preview.newDueDate)} />
+                    </div>
+                    <div className="mt-space-3 text-text-sm text-text-secondary">
+                        Valor individual:{" "}
+                        <span className="font-semibold text-text-primary">{formatCurrency(preview.amountCents)}</span>{" "}
+                        • Valor total envolvido:{" "}
+                        <span className="font-semibold text-text-primary">{formatCurrency(preview.totalAmountCents)}</span>
+                    </div>
+
+                    {preview.blockedCount > 0 ? (
+                        <p className="mt-space-2 text-text-sm text-status-error">{preview.blockedReason}</p>
+                    ) : !preview.changesRequired ? (
+                        <p className="mt-space-2 text-text-xs text-text-muted">
+                            Nenhuma mensalidade precisa ser reprocessada nesta competência (vencimento já vigente ou
+                            apenas cobranças preservadas).
+                        </p>
+                    ) : (
+                        <>
+                            <p className="mt-space-2 text-text-xs text-text-muted">
+                                {preview.eligibleCount} mensalidade(s) serão canceladas logicamente e substituídas por
+                                novas cobranças. A operação é atômica, auditada e não altera cobranças pagas.
+                            </p>
+                            <div className="mt-space-3 flex flex-wrap items-end gap-space-2">
+                                <div>
+                                    <label
+                                        className="block text-text-sm font-medium text-text-primary"
+                                        htmlFor="billing-reprocess-confirm"
+                                    >
+                                        Digite a competência ({competenceLabel(competence)}) para confirmar
+                                    </label>
+                                    <input
+                                        id="billing-reprocess-confirm"
+                                        type="text"
+                                        value={confirmation}
+                                        placeholder={competence}
+                                        onChange={(event) => setConfirmation(event.target.value)}
+                                        className="mt-space-2 h-10 w-[160px] rounded-radius-md border border-border-default bg-surface-card px-space-3 text-text-sm text-text-primary outline-none focus:border-border-focus"
+                                    />
+                                </div>
+                                <Button
+                                    onClick={() => void handleReprocess()}
+                                    disabled={reprocessing || !canReprocess || !confirmationMatches}
+                                >
+                                    {reprocessing ? (
+                                        <Loader2 className="mr-space-2 h-4 w-4 animate-spin" />
+                                    ) : (
+                                        <RefreshCw className="mr-space-2 h-4 w-4" />
+                                    )}
+                                    Reprocessar {competenceLabel(competence)}
+                                </Button>
+                            </div>
+                        </>
+                    )}
+                </div>
+            ) : null}
+
+            {result ? (
+                <div className="mt-space-3 rounded-radius-md border border-status-success/30 bg-status-success/5 p-space-3 text-text-sm text-status-success">
+                    Reprocessamento concluído — {result.canceled} mensalidade(s) cancelada(s) e {result.created} nova(s)
+                    criada(s) com vencimento em {formatDateOnly(result.new_due_date)} •{" "}
+                    {formatCurrency(result.total_amount_cents)}.
+                </div>
+            ) : null}
+
+            {error ? <div className="mt-space-3 text-text-sm text-status-error">{error}</div> : null}
         </Card>
     );
 }

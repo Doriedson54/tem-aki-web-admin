@@ -229,8 +229,13 @@ function AccessGate({ onUnlocked }: { onUnlocked: () => Promise<void> }) {
 function FinancialView({ summary, onLogout }: { summary: BillingSummary; onLogout: () => void }) {
     const { business, settings, invoices } = summary;
 
-    const currentInvoice = invoices.length ? invoices[0] : null;
-    const hasOverdue = invoices.some((invoice) => invoice.status === "overdue");
+    // Somente cobranças vigentes: mensalidades canceladas (por exemplo,
+    // substituídas pelo reprocessamento administrativo) permanecem no histórico,
+    // mas nunca são apresentadas como a cobrança ativa do associado.
+    const liveInvoices = useMemo(() => invoices.filter((invoice) => invoice.status !== "canceled"), [invoices]);
+
+    const currentInvoice = liveInvoices.length ? liveInvoices[0] : null;
+    const hasOverdue = liveInvoices.some((invoice) => invoice.status === "overdue");
     const overallStatus: BillingInvoiceStatus | null = hasOverdue
         ? "overdue"
         : currentInvoice
@@ -239,8 +244,8 @@ function FinancialView({ summary, onLogout }: { summary: BillingSummary; onLogou
     const overallLabel = overallStatus ? BILLING_INVOICE_STATUS_LABELS[overallStatus] : "Sem cobranças registradas";
 
     const lastConfirmed = useMemo(
-        () => invoices.find((invoice) => invoice.payment_confirmed_at) || null,
-        [invoices]
+        () => liveInvoices.find((invoice) => invoice.payment_confirmed_at) || null,
+        [liveInvoices]
     );
 
     const amount = settings?.amount_cents ?? currentInvoice?.amount_cents ?? 2000;

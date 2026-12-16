@@ -19,6 +19,7 @@ import {
   billingSessionMatchesLink,
   buildBillingGenerationPreview,
   buildBillingReport,
+  buildBillingReprocessPreview,
   buildInvoiceGenerationAudit,
   buildPixBrCode,
   clearBillingCookie,
@@ -64,6 +65,7 @@ import {
   fortalezaDateString,
   isBillingDelinquencyCronEnabled,
   isChargeableInvoiceStatus,
+  isInvoiceReprocessEligible,
   isInvoiceSuspensionEligible,
   verifyBillingCronSecret,
 } from '../server/billing.ts';
@@ -1021,9 +1023,12 @@ test('§4.3.25 pagamento confirmado dentro da tolerancia nao suspende', () => {
 });
 
 test('§4.3.26 faturas e pagamentos historicos permanecem preservados', () => {
-  // A geracao usa upsert com ON CONFLICT DO NOTHING: faturas existentes nunca sao
-  // reescritas (vencimento historico preservado).
-  assert.ok(apiSource.includes("upsert(rows, { onConflict: 'business_id,competence', ignoreDuplicates: true })"));
+  // A geracao usa upsert com ON CONFLICT DO NOTHING (alvo OMITIDO): faturas
+  // existentes nunca sao reescritas (vencimento historico preservado). O alvo
+  // do ON CONFLICT e omitido de proposito para respeitar o indice unico PARCIAL
+  // business_invoices_business_competence_live_uq da Migration 10.
+  assert.ok(apiSource.includes('upsert(rows, { ignoreDuplicates: true })'));
+  assert.ok(!apiSource.includes("onConflict: 'business_id,competence'"));
   // A migration de vencimento nao altera faturas nem pagamentos ja registrados.
   const migration = readFileSync(
     fileURLToPath(new URL('../supabase/migrations/09_billing_due_day_10.sql', import.meta.url)),
@@ -1283,4 +1288,205 @@ test('§5.2.10 o processo de confirmacao de pagamento nao foi alterado', () => {
   });
   assert.ok(billingServiceSource.includes('confirmBillingPayment'));
   assert.ok(apiSource.includes("invoiceAction === 'confirm'"));
+});
+
+// ===========================================================================
+// FASE 4.6 - Reprocessamento administrativo de mensalidades (Migration 10)
+//
+// Corrige cobrancas gravadas com vencimento antigo apos uma mudanca legitima da
+// regra comercial. As funcoes puras reproduzem a regra da funcao transacional.
+// Datas controladas e dados simulados — nenhuma escrita real no banco.
+// ===========================================================================
+
+const reprocessMigrationSource = readFileSync(
+  fileURLToPath(new URL('../supabase/migrations/10_billing_invoice_reprocess.sql', import.meta.url)),
+  'utf8',
+);
+
+const OLD_DUE_2027_01 = '2027-01-15'; // vencimento gravado antes da Migration 09
+const NEW_DUE_2027_01 = '2027-01-10'; // vencimento vigente (dia 10)
+
+function reprocessInvoice(id: string, status: string, dueDate: string | null) {
+  return { id, business_id: `biz-${id}`, status, due_date: dueDate, amount_cents: BILLING_MONTHLY_AMOUNT_CENTS };
+}
+
+test('§4.6.1 previa deriva a contagem real e o novo vencimento (competencia 01/2027)', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const invoices = Array.from({ length: 126 }, (_, index) => reprocessInvoice(`inv-${index}`, 'open', OLD_DUE_2027_01));
+  const preview = buildBillingReprocessPreview('2027-01', invoices, [], now);
+
+  assert.equal(preview.competence, '2027-01');
+  assert.equal(preview.total, 126);
+  assert.equal(preview.openCount, 126);
+  assert.equal(preview.overdueCount, 0);
+  assert.equal(preview.paidCount, 0);
+  assert.equal(preview.canceledCount, 0);
+  assert.equal(preview.eligibleCount, 126);
+  assert.equal(preview.blockedCount, 0);
+  assert.equal(preview.amountCents, BILLING_MONTHLY_AMOUNT_CENTS);
+  assert.equal(preview.currentDueDate, OLD_DUE_2027_01);
+  assert.equal(preview.newDueDate, NEW_DUE_2027_01);
+  // 126 x R$ 20,00 = R$ 2.520,00
+  assert.equal(preview.totalAmountCents, 252000);
+  assert.equal(preview.changesRequired, true);
+});
+
+test('§4.6.2 faturas vencidas sem pagamento sao elegiveis para substituicao', () => {
+  const now = new Date('2027-02-20T12:00:00Z'); // apos o vencimento de 01/2027
+  const invoices = [
+    reprocessInvoice('a', 'open', OLD_DUE_2027_01),
+    reprocessInvoice('b', 'overdue', OLD_DUE_2027_01),
+  ];
+  const preview = buildBillingReprocessPreview('2027-01', invoices, [], now);
+  assert.equal(preview.overdueCount, 2);
+  assert.equal(preview.openCount, 0);
+  assert.equal(preview.eligibleCount, 2);
+  assert.equal(isInvoiceReprocessEligible(invoices[0], [], NEW_DUE_2027_01), true);
+});
+
+test('§4.6.3 mensalidades pagas sao preservadas e nunca elegiveis', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const paid = reprocessInvoice('paid', 'paid', OLD_DUE_2027_01);
+  const open = reprocessInvoice('open', 'open', OLD_DUE_2027_01);
+  const preview = buildBillingReprocessPreview('2027-01', [paid, open], [], now);
+
+  assert.equal(preview.paidCount, 1);
+  assert.equal(preview.protectedCount, 1); // apenas a paga
+  assert.equal(preview.eligibleCount, 1); // apenas a aberta antiga
+  assert.equal(isInvoiceReprocessEligible(paid, [], NEW_DUE_2027_01), false);
+  assert.equal(isInvoiceReprocessEligible(open, [], NEW_DUE_2027_01), true);
+});
+
+test('§4.6.4 fatura em aberto com pagamento confirmado bloqueia o reprocessamento', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const invoices = [
+    reprocessInvoice('x', 'open', OLD_DUE_2027_01),
+    reprocessInvoice('y', 'open', OLD_DUE_2027_01),
+  ];
+  const preview = buildBillingReprocessPreview('2027-01', invoices, ['x'], now);
+
+  assert.equal(preview.blockedCount, 1);
+  assert.equal(preview.eligibleCount, 1); // somente 'y'
+  assert.equal(preview.changesRequired, false); // bloqueado nunca sugere mudanca
+  assert.ok(preview.blockedReason && preview.blockedReason.length > 0);
+  assert.equal(isInvoiceReprocessEligible(invoices[0], ['x'], NEW_DUE_2027_01), false);
+});
+
+test('§4.6.5 idempotencia: vencimento ja vigente nao gera mudancas', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const invoices = Array.from({ length: 3 }, (_, index) => reprocessInvoice(`i-${index}`, 'open', NEW_DUE_2027_01));
+  const preview = buildBillingReprocessPreview('2027-01', invoices, [], now);
+
+  assert.equal(preview.eligibleCount, 0);
+  assert.equal(preview.protectedCount, 3);
+  assert.equal(preview.changesRequired, false);
+  assert.equal(preview.totalAmountCents, 0);
+});
+
+test('§4.6.6 mensalidades canceladas permanecem preservadas e nao sao reprocessadas', () => {
+  const now = new Date('2026-12-20T12:00:00Z');
+  const invoices = [
+    reprocessInvoice('old', 'canceled', OLD_DUE_2027_01),
+    reprocessInvoice('live', 'open', OLD_DUE_2027_01),
+  ];
+  const preview = buildBillingReprocessPreview('2027-01', invoices, [], now);
+  assert.equal(preview.canceledCount, 1);
+  assert.equal(preview.eligibleCount, 1);
+  assert.equal(isInvoiceReprocessEligible(invoices[0], [], NEW_DUE_2027_01), false);
+});
+
+test('§4.6.7 protecao contra duplicidade usa indice unico parcial (Migration 10)', () => {
+  assert.ok(reprocessMigrationSource.includes('business_invoices_business_competence_live_uq'));
+  assert.ok(/where\s+status\s+<>\s+'canceled'/i.test(reprocessMigrationSource));
+  assert.ok(/drop\s+constraint\s+if\s+exists\s+business_invoices_business_competence_uq/i.test(reprocessMigrationSource));
+  // A geracao NAO usa alvo de ON CONFLICT (incompativel com indice parcial).
+  assert.ok(apiSource.includes('upsert(rows, { ignoreDuplicates: true })'));
+  assert.ok(!apiSource.includes("onConflict: 'business_id,competence'"));
+});
+
+test('§4.6.8 o reprocessamento e transacional, SECURITY DEFINER e serializado por competencia', () => {
+  assert.ok(reprocessMigrationSource.includes('create or replace function public.reprocess_billing_invoices'));
+  assert.ok(/security\s+definer/i.test(reprocessMigrationSource));
+  assert.ok(reprocessMigrationSource.includes('pg_advisory_xact_lock'));
+  assert.ok(apiSource.includes("rpc('reprocess_billing_invoices'"));
+  // Execucao restrita a service_role (revoke de PUBLIC/anon/authenticated).
+  assert.ok(/revoke\s+all\s+on\s+function\s+public\.reprocess_billing_invoices/i.test(reprocessMigrationSource));
+  assert.ok(/grant\s+execute\s+on\s+function\s+public\.reprocess_billing_invoices\([^)]*\)\s+to\s+service_role/i.test(reprocessMigrationSource));
+});
+
+test('§4.6.9 auditoria registrada sem exclusao de historico e cancelamento logico', () => {
+  assert.ok(reprocessMigrationSource.includes('billing_audit_log'));
+  assert.ok(reprocessMigrationSource.includes("'invoice_reprocess'"));
+  assert.ok(apiSource.includes('BILLING_AUDIT_ACTIONS.invoiceReprocess'));
+  // Cancelamento e logico (status='canceled'), nunca DELETE.
+  assert.ok(/set\s+status\s*=\s*'canceled'/i.test(reprocessMigrationSource));
+  assert.ok(!/delete\s+from\s+public\.business_invoices/i.test(reprocessMigrationSource));
+  assert.ok(!/delete\s+from\s+public\.invoice_payments/i.test(reprocessMigrationSource));
+  assert.ok(!/delete\s+from\s+public\.billing_audit_log/i.test(reprocessMigrationSource));
+});
+
+test('§4.6.10 falha no meio da operacao nao deixa alteracoes parciais', () => {
+  // O bloqueio (P0001) e verificado ANTES de qualquer alteracao de estado.
+  const blockIndex = reprocessMigrationSource.indexOf("errcode = 'P0001'");
+  const cancelIndex = reprocessMigrationSource.indexOf("set status = 'canceled'");
+  assert.ok(blockIndex >= 0 && cancelIndex >= 0 && blockIndex < cancelIndex);
+});
+
+test('§4.6.11 o reprocessamento exige administrador e nao e exposto ao associado', () => {
+  const invoicesStart = apiSource.indexOf("if (a === 'invoices')");
+  const reprocessHandler = apiSource.indexOf("b === 'reprocess'");
+  const adminGuard = apiSource.indexOf("requireRole(user, ['admin'])", invoicesStart);
+
+  assert.ok(invoicesStart >= 0 && reprocessHandler > invoicesStart);
+  assert.ok(adminGuard > invoicesStart && adminGuard < reprocessHandler);
+  // Confirmacao explicita: a propria competencia e exigida como token.
+  assert.ok(apiSource.includes('confirmToken !== reprocessCompetence'));
+
+  const adminPageSource = readFileSync(
+    fileURLToPath(new URL('../src/pages/admin/BillingManagement.tsx', import.meta.url)),
+    'utf8',
+  );
+  const associatePageSource = readFileSync(
+    fileURLToPath(new URL('../src/pages/billing/BillingAssociate.tsx', import.meta.url)),
+    'utf8',
+  );
+  assert.ok(adminPageSource.includes('reprocessBillingInvoices'));
+  assert.ok(adminPageSource.includes('previewBillingReprocess'));
+  assert.ok(!associatePageSource.includes('reprocessBillingInvoices'));
+  // O associado nao executa a funcao transacional diretamente.
+  assert.ok(!billingServiceSource.includes('reprocess_billing_invoices'));
+});
+
+test('§4.6.12 a area do associado apresenta a cobranca vigente e ignora canceladas', () => {
+  const associatePageSource = readFileSync(
+    fileURLToPath(new URL('../src/pages/billing/BillingAssociate.tsx', import.meta.url)),
+    'utf8',
+  );
+  assert.ok(associatePageSource.includes('invoice.status !== "canceled"'));
+  assert.ok(associatePageSource.includes('const currentInvoice = liveInvoices.length ? liveInvoices[0] : null;'));
+  // O QR Code usa o BR Code da cobranca vigente.
+  assert.ok(associatePageSource.includes('currentInvoice?.pix_brcode'));
+});
+
+test('§4.6.13 novo vencimento reflete em aberto/vencido e cancelada nao exibe QR Code', () => {
+  assert.equal(effectiveInvoiceStatus('open', NEW_DUE_2027_01, new Date('2027-01-09T23:00:00Z')), 'open');
+  assert.equal(effectiveInvoiceStatus('open', NEW_DUE_2027_01, new Date('2027-01-11T12:00:00Z')), 'overdue');
+  assert.equal(isBillingPixPayableStatus('canceled'), false);
+  assert.equal(isBillingPixPayableStatus('open'), true);
+});
+
+test('§4.6.14 o reprocessamento atua somente na competencia selecionada', () => {
+  // A funcao filtra exclusivamente pela competencia informada.
+  assert.ok(/competence\s*=\s*p_competence/i.test(reprocessMigrationSource));
+  const now = new Date('2026-12-20T12:00:00Z');
+  const preview = buildBillingReprocessPreview('2027-01', [reprocessInvoice('i', 'open', OLD_DUE_2027_01)], [], now);
+  assert.equal(preview.total, 1);
+  assert.equal(preview.eligibleCount, 1);
+});
+
+test('§4.6.15 o cliente administrativo expoe previa e execucao do reprocessamento', () => {
+  assert.ok(billingServiceSource.includes("'/billing/invoices/reprocess/preview'"));
+  assert.ok(billingServiceSource.includes("'/billing/invoices/reprocess'"));
+  assert.ok(billingServiceSource.includes('previewBillingReprocess'));
+  assert.ok(billingServiceSource.includes('reprocessBillingInvoices'));
 });

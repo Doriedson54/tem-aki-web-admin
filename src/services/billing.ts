@@ -388,3 +388,69 @@ export async function runBillingDelinquency(): Promise<BillingDelinquencyRunResu
     const response = await api.post<ApiResponse<BillingDelinquencyRunResult>>('/billing/delinquency/run');
     return response.data.data;
 }
+
+// ---------------------------------------------------------------------------
+// FASE 4.6 — Reprocessamento administrativo de mensalidades por competência
+//
+// Corrige cobranças gravadas com vencimento antigo após uma mudança legítima da
+// regra comercial. Cancelamento LÓGICO das elegíveis (em aberto/vencidas, sem
+// pagamento confirmado) e substituição por novas cobranças. Nunca exclui nem
+// altera faturas pagas. Exige confirmação explícita do administrador.
+// ---------------------------------------------------------------------------
+
+export interface BillingReprocessPreview {
+    competence: string;
+    total: number;
+    openCount: number;
+    overdueCount: number;
+    paidCount: number;
+    canceledCount: number;
+    exemptCount: number;
+    eligibleCount: number;
+    protectedCount: number;
+    blockedCount: number;
+    blockedReason: string | null;
+    amountCents: number;
+    currentDueDate: string | null;
+    newDueDate: string;
+    totalAmountCents: number;
+    changesRequired: boolean;
+}
+
+export interface BillingReprocessResult {
+    competence: string;
+    total: number;
+    eligible: number;
+    canceled: number;
+    created: number;
+    blocked: number;
+    amount_cents: number;
+    old_due_date: string | null;
+    new_due_date: string;
+    total_amount_cents: number;
+    changes_required: boolean;
+}
+
+/** Prévia do reprocessamento (somente leitura): nunca altera registros. */
+export async function previewBillingReprocess(competence: string): Promise<BillingReprocessPreview> {
+    const response = await api.post<ApiResponse<BillingReprocessPreview>>('/billing/invoices/reprocess/preview', {
+        competence,
+    });
+    return response.data.data;
+}
+
+/**
+ * Executa o reprocessamento. A confirmação exige a própria competência como
+ * token, protegendo contra cliques/requisições acidentais. Toda a operação é
+ * atômica no servidor (função transacional) e auditada.
+ */
+export async function reprocessBillingInvoices(
+    competence: string,
+    confirmToken: string
+): Promise<BillingReprocessResult> {
+    const response = await api.post<ApiResponse<BillingReprocessResult>>('/billing/invoices/reprocess', {
+        competence,
+        confirmToken,
+    });
+    return response.data.data;
+}

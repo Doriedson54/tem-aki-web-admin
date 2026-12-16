@@ -41,6 +41,7 @@ import {
   BILLING_SESSION_ABSOLUTE_MS,
   BILLING_SUSPENSION_LIFECYCLE_REASON,
   buildBillingGenerationPreview,
+  buildBillingReprocessPreview,
   buildBillingReport,
   buildBusinessReactivationAudit,
   buildBusinessSuspensionAudit,
@@ -1361,6 +1362,28 @@ function mapBillingConfirmationError(code: string): { status: number; message: s
       return { status: 403, message: 'Acesso negado por políticas de segurança.' };
     default:
       return { status: 500, message: 'Não foi possível confirmar o pagamento.' };
+  }
+}
+
+/** Mapeia o SQLSTATE da funcao transacional de reprocessamento para HTTP controlado. */
+function mapBillingReprocessError(code: string): { status: number; message: string } {
+  switch (code) {
+    case '42883':
+      return { status: 503, message: 'Reprocessamento indisponível: a Migration 10 não está aplicada no banco.' };
+    case 'P0001':
+      return {
+        status: 409,
+        message:
+          'Reprocessamento bloqueado: existem mensalidades em aberto com pagamento confirmado. Nenhum registro foi alterado.',
+      };
+    case '22023':
+      return { status: 400, message: 'Dados de reprocessamento inválidos.' };
+    case '23505':
+      return { status: 409, message: 'Já existe uma mensalidade vigente para a empresa nesta competência.' };
+    case '42501':
+      return { status: 403, message: 'Acesso negado por políticas de segurança.' };
+    default:
+      return { status: 500, message: 'Não foi possível reprocessar as mensalidades.' };
   }
 }
 
@@ -4216,11 +4239,17 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
             status: 'open',
           }));
 
-          // Idempotente e seguro sob concorrencia: UNIQUE (business_id, competence)
-          // + ON CONFLICT DO NOTHING. Nunca sobrescreve faturas existentes (§4.4).
+          // Idempotente e seguro sob concorrencia. A protecao contra duplicidade
+          // e o indice unico PARCIAL business_invoices_business_competence_live_uq
+          // (Migration 10): no maximo UMA mensalidade vigente por empresa e
+          // competencia (faturas canceladas nao contam). O alvo do ON CONFLICT e
+          // OMITIDO de proposito — o PostgREST/Postgres nao infere um indice
+          // parcial quando se passa a lista de colunas, mas "ON CONFLICT DO
+          // NOTHING" sem alvo respeita qualquer indice unico aplicavel. Nunca
+          // sobrescreve faturas existentes (§4.4).
           const { data: inserted, error: insertError } = await supabase
             .from('business_invoices')
-            .upsert(rows, { onConflict: 'business_id,competence', ignoreDuplicates: true })
+            .upsert(rows, { ignoreDuplicates: true })
             .select('id, business_id');
 
           if (insertError) {
@@ -4324,6 +4353,160 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
 
           const confirmationData = confirmation && typeof confirmation === 'object' ? (confirmation as Record<string, unknown>) : {};
           return json(res, 200, { success: true, data: { ...confirmationData, reactivation } });
+        }
+
+        // POST /api/billing/invoices/reprocess/preview | /reprocess
+        // (reprocessamento administrativo por competencia — FASE 4.6 / Migration 10)
+        //
+        // Substitui, de forma segura e auditavel, as mensalidades de UMA
+        // competencia cujo vencimento foi gravado sob uma regra antiga: cancela
+        // LOGICAMENTE (status='canceled') apenas as cobrancas EM ABERTO/VENCIDAS
+        // sem pagamento confirmado e cria as novas com o vencimento vigente, em
+        // uma unica transacao no banco (funcao SECURITY DEFINER).
+        if (req.method === 'POST' && b === 'reprocess') {
+          if (!isSameOriginBillingRequest(req.headers as Record<string, string | string[] | undefined>)) {
+            return json(res, 403, { success: false, message: 'Requisição não permitida.' });
+          }
+
+          const reprocessBody = await readJson(req);
+          const reprocessCompetence = typeof reprocessBody?.competence === 'string' ? reprocessBody.competence.trim() : '';
+          if (!isChargeableCompetence(reprocessCompetence)) {
+            return json(res, 400, {
+              success: false,
+              message: 'Competência inválida. Utilize o formato AAAA-MM, a partir de 2027-01.',
+            });
+          }
+          const confirmToken = typeof reprocessBody?.confirmToken === 'string' ? reprocessBody.confirmToken.trim() : '';
+
+          const invoicesRes = await supabase
+            .from('business_invoices')
+            .select('id, business_id, status, due_date, amount_cents')
+            .eq('competence', reprocessCompetence)
+            .limit(10000);
+
+          if (invoicesRes.error) {
+            const resp = supabaseErrorResponse(invoicesRes.error);
+            return json(res, resp.status, resp.body);
+          }
+
+          const invoiceRows = (invoicesRes.data || []) as Array<{
+            id: string;
+            business_id: string;
+            status: string;
+            due_date: string | null;
+            amount_cents: number | null;
+          }>;
+          const invoiceIds = invoiceRows
+            .map((row) => row.id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+          // Pagamentos confirmados apenas das faturas desta competencia.
+          let paidInvoiceIds: string[] = [];
+          if (invoiceIds.length > 0) {
+            const paymentsRes = await supabase
+              .from('invoice_payments')
+              .select('invoice_id')
+              .eq('status', 'confirmed')
+              .in('invoice_id', invoiceIds);
+            if (paymentsRes.error) {
+              const resp = supabaseErrorResponse(paymentsRes.error);
+              return json(res, resp.status, resp.body);
+            }
+            paidInvoiceIds = (paymentsRes.data || [])
+              .map((row) => String((row as { invoice_id?: string }).invoice_id || ''))
+              .filter((id) => id.length > 0);
+          }
+
+          const settingsRes = await supabase
+            .from('billing_settings')
+            .select('due_day, amount_cents')
+            .maybeSingle();
+          if (settingsRes.error) {
+            const resp = supabaseErrorResponse(settingsRes.error);
+            return json(res, resp.status, resp.body);
+          }
+          const settingsRow = settingsRes.data as { due_day?: number; amount_cents?: number } | null;
+          const dueDay = typeof settingsRow?.due_day === 'number' ? settingsRow.due_day : BILLING_DUE_DAY;
+          const amountCents =
+            typeof settingsRow?.amount_cents === 'number' ? settingsRow.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS;
+
+          const reprocessPreview = buildBillingReprocessPreview(
+            reprocessCompetence,
+            invoiceRows,
+            paidInvoiceIds,
+            now,
+            { dueDay, amountCents },
+          );
+
+          if (invoiceAction === 'preview') {
+            return json(res, 200, { success: true, data: reprocessPreview });
+          }
+
+          // Confirmacao explicita do administrador: exige a competencia como
+          // token de confirmacao (protege contra cliques/requisicoes acidentais).
+          if (confirmToken !== reprocessCompetence) {
+            return json(res, 400, {
+              success: false,
+              message: 'Confirmação obrigatória: informe a competência selecionada para confirmar o reprocessamento.',
+            });
+          }
+
+          // Situacao que impede substituicao segura: nao altera nada.
+          if (reprocessPreview.blockedCount > 0) {
+            return json(res, 409, {
+              success: false,
+              message: reprocessPreview.blockedReason || 'Reprocessamento bloqueado.',
+            });
+          }
+
+          // Idempotencia: nada a reprocessar quando o vencimento ja esta correto.
+          if (!reprocessPreview.changesRequired) {
+            return json(res, 200, {
+              success: true,
+              data: {
+                competence: reprocessCompetence,
+                total: reprocessPreview.total,
+                eligible: 0,
+                canceled: 0,
+                created: 0,
+                blocked: 0,
+                amount_cents: amountCents,
+                old_due_date: reprocessPreview.currentDueDate,
+                new_due_date: reprocessPreview.newDueDate,
+                total_amount_cents: 0,
+                changes_required: false,
+              },
+            });
+          }
+
+          // Operacao atomica: funcao transacional no banco (Migration 10).
+          const { data: reprocessResult, error: rpcError } = await supabase.rpc('reprocess_billing_invoices', {
+            p_competence: reprocessCompetence,
+            p_due_date: reprocessPreview.newDueDate,
+            p_amount_cents: amountCents,
+            p_actor_id: user.id,
+            p_reason: null,
+          });
+
+          if (rpcError) {
+            const code = (rpcError as { code?: string }).code || '';
+            const mapped = mapBillingReprocessError(code);
+            if (mapped.status !== 503) {
+              await recordBillingAudit({
+                entity: 'invoice',
+                entityId: null,
+                action: BILLING_AUDIT_ACTIONS.invoiceReprocess,
+                actorId: user.id,
+                reason: code || mapped.message,
+                after: { competence: reprocessCompetence, attempted: reprocessPreview.eligibleCount },
+              });
+            }
+            return json(res, mapped.status, { success: false, message: mapped.message });
+          }
+
+          const resultData =
+            reprocessResult && typeof reprocessResult === 'object' ? (reprocessResult as Record<string, unknown>) : {};
+          return json(res, 200, { success: true, data: resultData });
         }
 
         // GET /api/billing/invoices (listagem com filtros e paginacao — §7.2)

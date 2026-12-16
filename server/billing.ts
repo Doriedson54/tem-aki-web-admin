@@ -155,9 +155,13 @@ export function firstChargeCompetence(registrationDate: Date): string {
   return compareCompetence(candidate, BILLING_START_COMPETENCE) < 0 ? BILLING_START_COMPETENCE : candidate;
 }
 
-/** Vencimento (dia 10) da competencia informada, como data local. */
-export function dueDateForCompetence(competence: string): string {
-  return `${competence}-${String(BILLING_DUE_DAY).padStart(2, '0')}`;
+/**
+ * Vencimento da competencia informada, como data local. O dia e sempre o
+ * configurado (padrao: dia 10 conforme §3). O parametro opcional permite
+ * recalcular por uma regra vigente diferente sem duplicar a logica.
+ */
+export function dueDateForCompetence(competence: string, dueDay: number = BILLING_DUE_DAY): string {
+  return `${competence}-${String(dueDay).padStart(2, '0')}`;
 }
 
 /** Fim da tolerancia (dia 10 + 5 = dia 15), inclusive (§3). */
@@ -578,6 +582,12 @@ export type BillingReport = {
 /**
  * Resumo financeiro (§7.1) calculado somente a partir de registros reais:
  * pagos confirmados, pendentes e vencidos. Nunca inclui valores previstos.
+ *
+ * Mensalidades CANCELADAS (por exemplo, substituídas pelo reprocessamento
+ * administrativo) não são cobranças vigentes: ficam preservadas no histórico,
+ * mas nunca entram nas contagens nem nos valores deste resumo. Como o índice
+ * único parcial garante no máximo uma mensalidade vigente por empresa e
+ * competência, a contagem de vigentes equivale ao número de empresas cobradas.
  */
 export function buildBillingReport(
   competence: string,
@@ -588,8 +598,11 @@ export function buildBillingReport(
   let paidAmountCents = 0;
   let pendingAmountCents = 0;
   let overdueAmountCents = 0;
+  let liveCount = 0;
 
   for (const invoice of invoices || []) {
+    if (invoice?.status === 'canceled') continue;
+    liveCount += 1;
     const amount = typeof invoice?.amount_cents === 'number' ? invoice.amount_cents : BILLING_MONTHLY_AMOUNT_CENTS;
     if (invoice?.status === 'paid') {
       paidAmountCents += amount;
@@ -602,8 +615,8 @@ export function buildBillingReport(
 
   return {
     competence,
-    businessesWithInvoice: (invoices || []).length,
-    invoiceCount: (invoices || []).length,
+    businessesWithInvoice: liveCount,
+    invoiceCount: liveCount,
     paidAmountCents,
     pendingAmountCents,
     overdueAmountCents,
@@ -784,6 +797,7 @@ export type BillingAuditEntry = {
 
 export const BILLING_AUDIT_ACTIONS = {
   invoiceGenerate: 'invoice_generate',
+  invoiceReprocess: 'invoice_reprocess',
   settingsUpdate: 'settings_update',
   paymentConfirmRejected: 'payment_confirm_rejected',
   businessSuspend: 'billing_suspension',
@@ -811,6 +825,177 @@ export function buildInvoiceGenerationAudit(
     after: { competence, created: createdCount, existing: existingCount },
     reason: null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// FASE 4.6 — Reprocessamento administrativo de mensalidades por competência
+//
+// Corrige cobranças já gravadas com vencimento antigo quando a regra comercial
+// muda legitimamente. Somente cobranças EM ABERTO/VENCIDAS e sem pagamento
+// confirmado são elegíveis: elas são CANCELADAS LOGICAMENTE (status='canceled',
+// nunca excluídas) e substituídas por novas cobranças com o vencimento vigente.
+// Cobranças pagas, isentas ou canceladas são preservadas integralmente.
+// ---------------------------------------------------------------------------
+
+export type BillingReprocessInvoice = {
+  id?: string | null;
+  business_id?: string | null;
+  status?: string | null;
+  due_date?: string | null;
+  amount_cents?: number | null;
+};
+
+export type BillingReprocessPreview = {
+  competence: string;
+  /** Total de mensalidades existentes na competência. */
+  total: number;
+  /** Em aberto (vencimento ainda não ultrapassado). */
+  openCount: number;
+  /** Vencidas (vencimento ultrapassado). */
+  overdueCount: number;
+  paidCount: number;
+  canceledCount: number;
+  exemptCount: number;
+  /** Elegíveis: em aberto/vencidas, sem pagamento confirmado e com vencimento diferente do novo. */
+  eligibleCount: number;
+  /** Preservadas: pagas, isentas, canceladas ou já com o vencimento vigente. */
+  protectedCount: number;
+  /** Bloqueios: estado inconsistente (cobrança aberta com pagamento confirmado). */
+  blockedCount: number;
+  blockedReason: string | null;
+  amountCents: number;
+  /** Vencimento predominante atual entre as mensalidades existentes. */
+  currentDueDate: string | null;
+  /** Novo vencimento calculado pelas configurações vigentes. */
+  newDueDate: string;
+  /** Valor total envolvido nas substituições (elegíveis × valor individual). */
+  totalAmountCents: number;
+  /** Mudanças efetivamente necessárias: falso quando nada precisa ser reprocessado. */
+  changesRequired: boolean;
+};
+
+export type BillingReprocessOptions = {
+  dueDay?: number;
+  amountCents?: number;
+};
+
+/**
+ * Classifica as mensalidades de uma competência para o reprocessamento. Função
+ * pura (sem acesso a banco) — a mesma regra é reproduzida na função
+ * transacional da Migration 10. Nunca presume quantidade: deriva dos registros.
+ *
+ * Elegível: status em (open, overdue), sem pagamento confirmado e com
+ * `due_date` diferente do novo vencimento (garante idempotência: reprocessar
+ * novamente não altera nada quando o vencimento já está correto).
+ */
+export function buildBillingReprocessPreview(
+  competence: string,
+  invoices: BillingReprocessInvoice[] | null | undefined,
+  paidInvoiceIds: Iterable<string>,
+  now: Date,
+  options: BillingReprocessOptions = {},
+): BillingReprocessPreview {
+  const dueDay = typeof options.dueDay === 'number' ? options.dueDay : BILLING_DUE_DAY;
+  const amountCents = typeof options.amountCents === 'number' ? options.amountCents : BILLING_MONTHLY_AMOUNT_CENTS;
+  const newDueDate = dueDateForCompetence(competence, dueDay);
+  const today = fortalezaDateString(now);
+  const paid = new Set<string>(paidInvoiceIds);
+
+  let total = 0;
+  let openCount = 0;
+  let overdueCount = 0;
+  let paidCount = 0;
+  let canceledCount = 0;
+  let exemptCount = 0;
+  let eligibleCount = 0;
+  let protectedCount = 0;
+  let blockedCount = 0;
+  const dueDateTally = new Map<string, number>();
+
+  for (const invoice of invoices || []) {
+    if (!invoice) continue;
+    total += 1;
+    const dueDate = typeof invoice.due_date === 'string' ? invoice.due_date : null;
+    if (dueDate) dueDateTally.set(dueDate, (dueDateTally.get(dueDate) || 0) + 1);
+    const status = typeof invoice.status === 'string' ? invoice.status : '';
+
+    if (status === 'paid') {
+      paidCount += 1;
+      protectedCount += 1;
+      continue;
+    }
+    if (status === 'canceled') {
+      canceledCount += 1;
+      continue;
+    }
+    if (status === 'exempt') {
+      exemptCount += 1;
+      protectedCount += 1;
+      continue;
+    }
+    if (status !== 'open' && status !== 'overdue') {
+      continue;
+    }
+
+    // Estado inconsistente: cobrança em aberto com pagamento já confirmado.
+    // Nunca substituir sem segurança — sinaliza bloqueio.
+    if (paid.has(String(invoice.id))) {
+      blockedCount += 1;
+      continue;
+    }
+
+    if (dueDate && dueDate > today) openCount += 1;
+    else overdueCount += 1;
+
+    if (dueDate === newDueDate) protectedCount += 1;
+    else eligibleCount += 1;
+  }
+
+  let currentDueDate: string | null = null;
+  let bestCount = 0;
+  for (const [date, count] of dueDateTally) {
+    if (count > bestCount || (count === bestCount && currentDueDate !== null && date < currentDueDate)) {
+      bestCount = count;
+      currentDueDate = date;
+    }
+  }
+
+  const blockedReason =
+    blockedCount > 0
+      ? `${blockedCount} mensalidade(s) em aberto possuem pagamento confirmado (estado inconsistente). Reprocessamento bloqueado para preservar os registros.`
+      : null;
+
+  return {
+    competence,
+    total,
+    openCount,
+    overdueCount,
+    paidCount,
+    canceledCount,
+    exemptCount,
+    eligibleCount,
+    protectedCount,
+    blockedCount,
+    blockedReason,
+    amountCents,
+    currentDueDate,
+    newDueDate,
+    totalAmountCents: eligibleCount * amountCents,
+    changesRequired: blockedCount === 0 && eligibleCount > 0,
+  };
+}
+
+/** Uma mensalidade é substituível: em aberto/vencida, sem pagamento confirmado e com vencimento divergente. */
+export function isInvoiceReprocessEligible(
+  invoice: BillingReprocessInvoice | null | undefined,
+  paidInvoiceIds: Iterable<string>,
+  newDueDate: string,
+): boolean {
+  if (!invoice) return false;
+  const status = typeof invoice.status === 'string' ? invoice.status : '';
+  if (status !== 'open' && status !== 'overdue') return false;
+  if (new Set(paidInvoiceIds).has(String(invoice.id))) return false;
+  return typeof invoice.due_date === 'string' && invoice.due_date !== newDueDate;
 }
 
 // ---------------------------------------------------------------------------
