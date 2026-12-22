@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams } from "react-router-dom";
 import { ArrowLeft, ChevronLeft, ChevronRight, Clock, Globe, Heart, Instagram, MapPin, MessageCircle, Phone, Share2, Star, Wallet, X } from "lucide-react";
 import api from "../services/api";
 import type { Business, BusinessImage, Review } from "../types";
@@ -8,6 +8,12 @@ import { Input } from "../components/ui/Input";
 import { trackBusinessEvent } from "../services/businessEvents";
 import { appMeta } from "../config/appMeta";
 import { ReviewsModal } from "../components/ReviewsModal";
+import {
+  EMPTY_TERRITORY,
+  buildTerritorySearch,
+  readStoredTerritory,
+  readTerritorySelection,
+} from "../lib/territorySelection";
 
 function buildWhatsAppLink(rawPhone: string, message: string): string | null {
   const digitsOnly = String(rawPhone || "").replace(/\D/g, "");
@@ -75,6 +81,7 @@ function BusinessDetailsSkeleton() {
 
 export function AppBusinessDetails() {
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
   const [business, setBusiness] = useState<Business | null>(null);
   const [images, setImages] = useState<BusinessImage[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -94,6 +101,19 @@ export function AppBusinessDetails() {
   const viewerTrackRef = useRef<HTMLDivElement | null>(null);
   const trackedViewRef = useRef<string | null>(null);
   const eventSource = "app";
+
+  // PACOTE 2C.1 — Preserva município/bairro nos links internos (Voltar), para
+  // que o retorno à listagem mantenha o território selecionado.
+  const territoryQuery = useMemo(() => {
+    const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+    const selection =
+      fromUrl.municipality || fromUrl.neighborhood ? fromUrl : readStoredTerritory() ?? EMPTY_TERRITORY;
+    return buildTerritorySearch(selection);
+  }, [location.search]);
+  const withTerritory = (path: string) => {
+    if (!territoryQuery) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -379,7 +399,7 @@ export function AppBusinessDetails() {
         <div className="rounded-radius-2xl border border-border-subtle bg-surface-card p-space-8 text-center shadow-card">
           <h1 className="text-text-2xl font-bold text-text-primary">Negócio não encontrado</h1>
           <p className="mt-space-2 text-text-secondary">Não foi possível localizar esse cadastro.</p>
-          <Link to="/app/lista">
+          <Link to={withTerritory("/app/lista")}>
             <Button className="mt-space-5">Voltar para busca</Button>
           </Link>
         </div>
@@ -391,7 +411,7 @@ export function AppBusinessDetails() {
     <div className="min-h-screen bg-[#F7F7F5] pb-[calc(7rem+env(safe-area-inset-bottom,0px))] md:pb-space-16">
       <section className="container mx-auto px-space-4 py-space-4">
         <div className="flex items-center justify-between gap-space-3">
-          <Link to="/app/lista" className="inline-flex items-center gap-space-2 rounded-full bg-white px-space-4 py-space-3 text-text-secondary shadow-sm transition-colors hover:text-action-primary font-medium">
+          <Link to={withTerritory("/app/lista")} className="inline-flex items-center gap-space-2 rounded-full bg-white px-space-4 py-space-3 text-text-secondary shadow-sm transition-colors hover:text-action-primary font-medium">
             <ArrowLeft className="h-5 w-5" />
             <span className="text-text-sm">Voltar</span>
           </Link>

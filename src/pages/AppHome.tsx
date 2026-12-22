@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, GraduationCap, Landmark, LibraryBig, MapPin, Search, Star, Store, Wrench } from "lucide-react";
 import api from "../services/api";
 import type { ApiResponse, Business, Category, Subcategory } from "../types";
@@ -8,6 +8,13 @@ import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
 import heroBg from "../assets/hero-bg.jpg";
 import { appLogoAlt } from "../config/branding";
+import {
+  EMPTY_TERRITORY,
+  buildTerritoryQuery,
+  buildTerritorySearch,
+  readStoredTerritory,
+  readTerritorySelection,
+} from "../lib/territorySelection";
 
 const FEATURED_CATEGORY_ORDER = [
   "Comércio",
@@ -93,6 +100,21 @@ function Divider3D() {
 
 export function AppHome() {
   const navigate = useNavigate();
+  const location = useLocation();
+
+  // PACOTE 2C.1 — Preserva município/bairro nas consultas e nos links internos.
+  // A seleção vem da URL atual e, na ausência dela, da preferência memorizada.
+  const territory = useMemo(() => {
+    const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+    if (fromUrl.municipality || fromUrl.neighborhood) return fromUrl;
+    return readStoredTerritory() ?? EMPTY_TERRITORY;
+  }, [location.search]);
+  const territoryQuery = useMemo(() => buildTerritorySearch(territory), [territory]);
+  const withTerritory = (path: string) => {
+    if (!territoryQuery) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+  };
+
   const [loading, setLoading] = useState(true);
   const [categories, setCategories] = useState<Category[]>([]);
   const [allSubcategories, setAllSubcategories] = useState<Subcategory[]>([]);
@@ -107,7 +129,9 @@ export function AppHome() {
       try {
         const [categoriesResponse, businessesResponse, subcategoriesResponse] = await Promise.all([
           api.get<ApiResponse<Category[]>>("/categories"),
-          api.get<ApiResponse<Business[]>>("/businesses", { params: { limit: 8 } }),
+          api.get<ApiResponse<Business[]>>("/businesses", {
+            params: { limit: 8, ...buildTerritoryQuery(territory) },
+          }),
           api.get<ApiResponse<Subcategory[]>>("/subcategories"),
         ]);
 
@@ -141,7 +165,7 @@ export function AppHome() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [territory]);
 
   const displayedCategories = useMemo(() => categories.slice(0, 4), [categories]);
 
@@ -161,6 +185,7 @@ export function AppHome() {
     }
     const params = new URLSearchParams();
     if (searchTerm.trim()) params.set("search", searchTerm.trim());
+    Object.entries(buildTerritoryQuery(territory)).forEach(([key, value]) => params.set(key, value));
     navigate(`/app/lista${params.toString() ? `?${params.toString()}` : ""}`);
   };
 
@@ -186,8 +211,16 @@ export function AppHome() {
                   <MapPin className="h-4 w-4" />
                 </div>
                 <div>
-                  <div className="text-text-sm font-bold text-white">Nova Terra</div>
-                  <div className="text-[13px] text-white/80 whitespace-nowrap">São José de Ribamar - MA</div>
+                  <div className="text-text-sm font-bold text-white">
+                    {territory.neighborhood
+                      ? "Bairro selecionado"
+                      : territory.municipality
+                        ? "Município selecionado"
+                        : "Escolha seu bairro"}
+                  </div>
+                  <div className="text-[13px] text-white/80 whitespace-nowrap">
+                    {territory.municipality ? "Território ativo no app" : "Toque em Entrar no bairro"}
+                  </div>
                 </div>
               </div>
               <h1 className="max-w-[224px] text-[1.82rem] font-bold leading-[0.98] text-white [text-shadow:0_6px_24px_rgba(0,0,0,0.30)]">
@@ -238,6 +271,14 @@ export function AppHome() {
             </Button>
           </div>
 
+          <Link
+            to="/app/bairro"
+            className="mt-space-4 inline-flex h-12 w-full items-center justify-center gap-space-2 rounded-[16px] border border-[#E7DDD2] bg-white text-text-base font-bold text-[#B86A1A] shadow-[0_10px_22px_rgba(184,106,26,0.10)]"
+          >
+            <MapPin className="h-5 w-5" />
+            Entrar no bairro
+          </Link>
+
           <div className="my-space-5 h-px bg-gradient-to-r from-transparent via-[rgba(184,106,26,0.22)] to-transparent shadow-[0_0_14px_rgba(184,106,26,0.12)]" />
 
           <div className="flex items-center gap-space-2 text-text-lg font-bold text-text-primary">
@@ -245,7 +286,7 @@ export function AppHome() {
             <span>Navegar por categorias</span>
           </div>
           <Link
-            to="/app/lista"
+            to={withTerritory("/app/lista")}
             className="mt-space-4 inline-flex h-13 w-full items-center justify-center gap-space-2 rounded-[16px] text-text-base font-bold text-white shadow-[0_12px_25px_rgba(184,106,26,0.30)]"
             style={{ backgroundColor: "#B86A1A" }}
           >
@@ -263,7 +304,7 @@ export function AppHome() {
             <LibraryBig className="h-5 w-5 text-[#B86A1A]" />
             <span>Categorias</span>
           </div>
-          <Link to="/app/lista" className="text-text-sm font-bold text-[#B86A1A]">
+          <Link to={withTerritory("/app/lista")} className="text-text-sm font-bold text-[#B86A1A]">
             Ver todas
           </Link>
         </div>
@@ -282,7 +323,7 @@ export function AppHome() {
               return (
                 <Link
                   key={category.id}
-                  to={`/app/lista?category=${category.id}`}
+                  to={withTerritory(`/app/lista?category=${category.id}`)}
                   className="rounded-[18px] border border-[#EFE4D6] bg-white px-2 py-space-3 text-center shadow-[0_12px_28px_rgba(15,23,42,0.06)] transition-transform hover:-translate-y-0.5"
                 >
                   <div className={`mx-auto flex h-10 w-10 items-center justify-center rounded-[14px] ${presentation.iconBackgroundClassName} ${presentation.accentClassName}`}>
@@ -304,7 +345,7 @@ export function AppHome() {
             <Star className="h-5 w-5 fill-[#F2B233] text-[#F2B233]" />
             <span>Mais bem avaliados</span>
           </div>
-          <Link to="/app/lista" className="text-text-sm font-bold text-[#B86A1A]">
+          <Link to={withTerritory("/app/lista")} className="text-text-sm font-bold text-[#B86A1A]">
             Ver todos
           </Link>
         </div>
@@ -324,7 +365,7 @@ export function AppHome() {
               return (
                 <Link
                   key={business.id}
-                  to={`/app/business/${business.id}`}
+                  to={withTerritory(`/app/business/${business.id}`)}
                   className="w-[176px] shrink-0 overflow-hidden rounded-[22px] border border-[#EFE4D6] bg-white shadow-[0_14px_30px_rgba(15,23,42,0.08)] transition-transform hover:-translate-y-0.5"
                 >
                   <div className="h-[106px] bg-surface-subtle">

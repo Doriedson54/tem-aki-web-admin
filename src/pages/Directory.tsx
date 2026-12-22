@@ -1,15 +1,25 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { ChevronRight, Filter, Search } from "lucide-react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ChevronRight, Filter, MapPin, Search } from "lucide-react";
 import axios from "axios";
 import api from "../services/api";
-import type { ApiResponse, Business, Category, Subcategory } from "../types";
+import type { ApiResponse, Business, Category, Municipality, Neighborhood, Subcategory } from "../types";
 import { Input } from "../components/ui/Input";
 import { Button } from "../components/ui/Button";
 import { BusinessCard } from "../components/BusinessCard";
 import { MapComponent, type MapMarker } from "../components/MapComponent";
+import { TerritorySelector } from "../components/TerritorySelector";
 import { favoritesService } from "../services/favorites";
 import { useAuth } from "../contexts/AuthContext";
+import {
+  buildTerritoryQuery,
+  buildTerritorySearch,
+  changeMunicipality,
+  clearStoredTerritory,
+  readStoredTerritory,
+  readTerritorySelection,
+  resolveInitialTerritory,
+} from "../lib/territorySelection";
 
 type DirectoryMode = "site" | "app";
 
@@ -20,6 +30,7 @@ type DirectoryProps = {
 
 export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [businesses, setBusinesses] = useState<Business[]>([]);
@@ -33,6 +44,20 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
   const [name, setName] = useState(searchParams.get("search") || "");
   const [selectedCategory, setSelectedCategory] = useState(searchParams.get("category") || "");
   const [selectedSubcategory, setSelectedSubcategory] = useState(searchParams.get("subcategory") || "");
+  // PACOTE 2C.1 — A lista é uma rota territorial: a seleção inicial vem da URL
+  // e, quando ausente, da última preferência memorizada (por IDs).
+  const [selectedMunicipality, setSelectedMunicipality] = useState(
+    () => resolveInitialTerritory(searchParams).municipality
+  );
+  const [selectedNeighborhood, setSelectedNeighborhood] = useState(
+    () => resolveInitialTerritory(searchParams).neighborhood
+  );
+
+  // Listas carregadas pelo TerritorySelector, usadas para validar a preferência.
+  const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
+  const [municipalitiesLoaded, setMunicipalitiesLoaded] = useState(false);
+  const [neighborhoods, setNeighborhoods] = useState<Neighborhood[]>([]);
+  const [neighborhoodsLoaded, setNeighborhoodsLoaded] = useState(false);
 
   const allowedCategoryNames = useMemo(
     () => [
@@ -119,10 +144,52 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
   }, [selectedCategory]);
 
   useEffect(() => {
+    const territory = resolveInitialTerritory(searchParams);
     setName(searchParams.get("search") || "");
     setSelectedCategory(searchParams.get("category") || "");
     setSelectedSubcategory(searchParams.get("subcategory") || "");
+    setSelectedMunicipality(territory.municipality);
+    setSelectedNeighborhood(territory.neighborhood);
   }, [searchParams]);
+
+  // Ao trocar de município a lista anterior de bairros deixa de ser válida.
+  useEffect(() => {
+    setNeighborhoodsLoaded(false);
+  }, [selectedMunicipality]);
+
+  // PACOTE 2C.1 — Entrada por bairro: quando a URL não trouxer território,
+  // recupera a última seleção memorizada e a reflete na URL. Sem preferência,
+  // encaminha o usuário à tela de seleção (nunca assume Nova Terra).
+  useEffect(() => {
+    const fromUrl = readTerritorySelection(searchParams);
+    if (fromUrl.municipality) return;
+
+    const stored = readStoredTerritory();
+    if (stored?.municipality) {
+      const params = new URLSearchParams(searchParams);
+      Object.entries(buildTerritoryQuery(stored)).forEach(([key, value]) => params.set(key, value));
+      setSearchParams(params, { replace: true });
+      return;
+    }
+
+    navigate("/bairro", { replace: true });
+  }, [searchParams, setSearchParams, navigate]);
+
+  // A preferência só é utilizada se o município continuar ativo.
+  useEffect(() => {
+    if (!municipalitiesLoaded || !selectedMunicipality) return;
+    if (municipalities.some((item) => item.id === selectedMunicipality)) return;
+    clearStoredTerritory();
+    navigate("/bairro", { replace: true });
+  }, [municipalitiesLoaded, municipalities, selectedMunicipality, navigate]);
+
+  // O bairro precisa existir na lista do município (pertencimento).
+  useEffect(() => {
+    if (!neighborhoodsLoaded || !selectedMunicipality || !selectedNeighborhood) return;
+    if (neighborhoods.some((item) => item.id === selectedNeighborhood)) return;
+    clearStoredTerritory();
+    navigate(`/bairro?municipality=${encodeURIComponent(selectedMunicipality)}`, { replace: true });
+  }, [neighborhoodsLoaded, neighborhoods, selectedMunicipality, selectedNeighborhood, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,18 +199,29 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
         const search = searchParams.get("search");
         const category = searchParams.get("category");
         const subcategory = searchParams.get("subcategory");
+        // O território efetivo vem da URL e, quando ausente, da preferência.
+        const territory = resolveInitialTerritory(searchParams);
+        const municipality = territory.municipality;
+        const neighborhood = territory.neighborhood;
 
         const params: Record<string, string> = {};
         if (search) params.search = search;
         if (category) params.category = category;
         if (subcategory) params.subcategory = subcategory;
+        if (municipality) params.municipality = municipality;
+        if (neighborhood) params.neighborhood = neighborhood;
 
         const response = await api.get<ApiResponse<Business[]>>("/businesses", { params });
         const fetchedBusinesses = Array.isArray(response.data?.data) ? response.data.data : [];
 
         if (search && fetchedBusinesses.length === 0) {
           try {
-            const fallback = await api.get<ApiResponse<Business[]>>("/businesses/search", { params: { q: search } });
+            // O fallback precisa respeitar o território selecionado; caso
+            // contrário retornaria estabelecimentos fora do bairro/município.
+            const fallbackParams: Record<string, string> = { q: search };
+            if (municipality) fallbackParams.municipality = municipality;
+            if (neighborhood) fallbackParams.neighborhood = neighborhood;
+            const fallback = await api.get<ApiResponse<Business[]>>("/businesses/search", { params: fallbackParams });
             const fallbackItems = Array.isArray(fallback.data?.data) ? fallback.data.data : [];
             const filteredFallback = fallbackItems.filter((b) => {
               if (category && b.category_id !== category) return false;
@@ -167,6 +245,16 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
     };
   }, [searchParams]);
 
+  const handleMunicipalityChange = (municipalityId: string) => {
+    // Troca de município limpa o bairro anteriormente selecionado.
+    const next = changeMunicipality(
+      { municipality: selectedMunicipality, neighborhood: selectedNeighborhood },
+      municipalityId
+    );
+    setSelectedMunicipality(next.municipality);
+    setSelectedNeighborhood(next.neighborhood);
+  };
+
   const handleSearch = () => {
     const normalizedSearch = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
     if (normalizedSearch.length > 0 && normalizedSearch.length < 2) {
@@ -177,6 +265,10 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
     if (name.trim()) params.search = name.trim();
     if (selectedCategory) params.category = selectedCategory;
     if (selectedSubcategory) params.subcategory = selectedSubcategory;
+    Object.assign(
+      params,
+      buildTerritoryQuery({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood })
+    );
     setSearchParams(params);
   };
 
@@ -185,11 +277,28 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
     setSelectedCategory("");
     setSelectedSubcategory("");
     setViewMode("grid");
-    setSearchParams({});
+    // A entrada é por bairro: limpar filtros preserva município/bairro.
+    setSearchParams(buildTerritoryQuery({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood }));
     if (typeof window !== "undefined") {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
+
+  // Retorno à tela territorial levando a seleção atual como pré-preenchimento.
+  // A preferência memorizada não é apagada aqui.
+  const swapTerritoryPath = useMemo(() => {
+    const query = new URLSearchParams(
+      buildTerritoryQuery({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood })
+    ).toString();
+    return `/bairro${query ? `?${query}` : ""}`;
+  }, [selectedMunicipality, selectedNeighborhood]);
+
+  // PACOTE 2C.1 — Complemento territorial reaproveitado nos links internos
+  // (cards e popup do mapa) para preservar a seleção ao abrir os detalhes.
+  const territoryQuery = useMemo(
+    () => buildTerritorySearch({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood }),
+    [selectedMunicipality, selectedNeighborhood]
+  );
 
   const toggleFavorite = async (e: React.MouseEvent, businessId: string) => {
     e.preventDefault();
@@ -224,13 +333,16 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
                 {b.category?.name}
                 {b.subcategory?.name ? ` • ${b.subcategory.name}` : ""}
               </p>
-              <Link to={`${detailsPathPrefix || ""}/business/${b.id}`} className="text-action-primary hover:underline">
+              <Link
+                to={`${detailsPathPrefix || ""}/business/${b.id}${territoryQuery ? `?${territoryQuery}` : ""}`}
+                className="text-action-primary hover:underline"
+              >
                 Ver detalhes
               </Link>
             </div>
           ),
         })),
-    [businesses, detailsPathPrefix]
+    [businesses, detailsPathPrefix, territoryQuery]
   );
 
   return (
@@ -349,6 +461,22 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
                 </div>
               </div>
             </div>
+
+            <TerritorySelector
+              variant="site"
+              municipality={selectedMunicipality}
+              neighborhood={selectedNeighborhood}
+              onMunicipalityChange={handleMunicipalityChange}
+              onNeighborhoodChange={setSelectedNeighborhood}
+              onMunicipalitiesLoaded={(items) => {
+                setMunicipalities(items);
+                setMunicipalitiesLoaded(true);
+              }}
+              onNeighborhoodsLoaded={(items) => {
+                setNeighborhoods(items);
+                setNeighborhoodsLoaded(true);
+              }}
+            />
           </div>
 
           <div className="mt-space-6 flex flex-col sm:flex-row gap-space-3 sm:items-center sm:justify-between">
@@ -360,8 +488,17 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
                 Limpar
               </Button>
             </div>
-            <div className="text-text-sm text-text-muted">
-              {loading ? "Carregando..." : `${businesses.length} resultado(s)`}
+            <div className="flex flex-wrap items-center gap-space-4">
+              <Link
+                to={swapTerritoryPath}
+                className="inline-flex h-11 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-5 text-text-sm font-semibold text-action-primary transition-colors hover:bg-surface-card"
+              >
+                <MapPin className="h-4 w-4" />
+                Trocar de bairro
+              </Link>
+              <div className="text-text-sm text-text-muted">
+                {loading ? "Carregando..." : `${businesses.length} resultado(s)`}
+              </div>
             </div>
           </div>
         </div>
@@ -385,6 +522,7 @@ export function Directory({ mode = "site", detailsPathPrefix }: DirectoryProps) 
                 key={b.id}
                 business={b}
                 detailsPathPrefix={detailsPathPrefix}
+                territoryQuery={territoryQuery}
                 showFavorite={showFavorites}
                 isFavorite={favorites.includes(b.id)}
                 onToggleFavorite={(e) => toggleFavorite(e, b.id)}

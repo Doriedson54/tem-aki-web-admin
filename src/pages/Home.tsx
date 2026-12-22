@@ -1,17 +1,39 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../components/ui/Button";
 import { Input } from "../components/ui/Input";
 import { Card } from "../components/ui/Card";
 import { Search, MapPin, ShoppingBag, Wrench, School, Landmark, Handshake, Church, ChevronRight, X, type LucideIcon } from "lucide-react";
 import api from "../services/api";
 import type { Category, Business, ApiResponse, Subcategory } from "../types";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { BusinessCard } from "../components/BusinessCard";
 import heroBg from "../assets/hero-bg.jpg";
 import { LeadCaptureModal } from "../components/LeadCaptureModal";
+import {
+    EMPTY_TERRITORY,
+    buildTerritoryQuery,
+    buildTerritorySearch,
+    readStoredTerritory,
+    readTerritorySelection,
+} from "../lib/territorySelection";
 
 export function Home() {
     const navigate = useNavigate();
+    const location = useLocation();
+
+    // PACOTE 2C.1 — Preserva município/bairro nas consultas e nos links
+    // internos. A seleção vem da URL e, na ausência dela, da preferência salva.
+    const territory = useMemo(() => {
+        const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+        if (fromUrl.municipality || fromUrl.neighborhood) return fromUrl;
+        return readStoredTerritory() ?? EMPTY_TERRITORY;
+    }, [location.search]);
+    const territoryQuery = buildTerritorySearch(territory);
+    const withTerritory = (path: string) => {
+        if (!territoryQuery) return path;
+        return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+    };
+
     const [categories, setCategories] = useState<Category[]>([]);
     const [featured, setFeatured] = useState<Business[]>([]);
     const [loading, setLoading] = useState(true);
@@ -102,7 +124,7 @@ export function Home() {
             try {
                 const [catRes, busRes] = await Promise.all([
                     api.get<ApiResponse<Category[]>>('/categories'),
-                    api.get<ApiResponse<Business[]>>('/businesses')
+                    api.get<ApiResponse<Business[]>>('/businesses', { params: buildTerritoryQuery(territory) })
                 ]);
 
                 if (catRes.data.success) {
@@ -126,7 +148,7 @@ export function Home() {
         };
 
         fetchData();
-    }, []);
+    }, [territory]);
 
     useEffect(() => {
         if (!isSearchFocused) {
@@ -200,11 +222,11 @@ export function Home() {
             setIsLeadModalOpen(true);
             return;
         }
-        navigate(`/directory?search=${searchTerm}`);
+        navigate(withTerritory(`/directory?search=${searchTerm}`));
     };
 
     const handleLeadSuccess = () => {
-        navigate(`/directory?search=${searchTerm}`);
+        navigate(withTerritory(`/directory?search=${searchTerm}`));
     };
 
     const handleCategorySearch = () => {
@@ -212,6 +234,8 @@ export function Home() {
         const qs = new URLSearchParams();
         qs.set("category", selectedCategory.id);
         if (selectedSubcategoryId) qs.set("subcategory", selectedSubcategoryId);
+        // Preserva o território selecionado junto dos demais filtros.
+        Object.entries(buildTerritoryQuery(territory)).forEach(([key, value]) => qs.set(key, value));
         navigate(`/directory?${qs.toString()}`);
         setIsCategoryModalOpen(false);
     };
@@ -277,7 +301,7 @@ export function Home() {
                 <div className="container mx-auto px-space-4 relative z-10 text-center">
                     <h1 className="text-text-4xl md:text-text-5xl font-bold mb-space-6 drop-shadow-md">
                         Tudo o que você precisa
-                        na Nova Terra
+                        no seu bairro
                     </h1>
                     <p className="text-text-lg md:text-text-xl mb-space-8 opacity-90 max-w-2xl mx-auto">
                         Encontre os melhores comércios, serviços e instituições do bairro.
@@ -302,9 +326,22 @@ export function Home() {
                         <Button className="w-full md:w-auto h-12 px-space-12 text-lg" onClick={handleSearch}>Localizar Agora</Button>
                     </div>
 
+                    <div className="mt-space-4 flex justify-center">
+                        <Button
+                            variant="secondary"
+                            className="h-12 px-space-8 text-lg"
+                            onClick={() => navigate('/bairro')}
+                        >
+                            <MapPin className="mr-space-2 h-5 w-5" />
+                            Entrar no bairro
+                        </Button>
+                    </div>
+
                     <div className="mt-space-4 flex items-center justify-center gap-space-2 text-text-sm opacity-80">
                         <MapPin className="h-4 w-4" />
-                        Exclusivo para o bairro Nova Terra, São José de Ribamar - MA
+                        {territory.municipality
+                            ? "Resultados limitados ao território selecionado"
+                            : "Escolha município e bairro para ver o catálogo local"}
                     </div>
                 </div>
             </section>
@@ -313,7 +350,7 @@ export function Home() {
             <section className="container mx-auto px-space-4">
                 <div className="flex justify-between items-end mb-space-8">
                     <h2 className="text-text-3xl font-bold text-text-primary">Categorias Populares</h2>
-                    <Button variant="ghost" className="text-action-primary font-medium" onClick={() => navigate('/directory')}>Ver todas</Button>
+                    <Button variant="ghost" className="text-action-primary font-medium" onClick={() => navigate(withTerritory('/directory'))}>Ver todas</Button>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-space-6">
@@ -437,13 +474,13 @@ export function Home() {
             <section className="container mx-auto px-space-4">
                 <div className="flex justify-between items-end mb-space-8">
                     <h2 className="text-text-3xl font-bold text-text-primary">Destaques</h2>
-                    <Button variant="ghost" className="text-action-primary font-medium" onClick={() => navigate('/directory')}>Ver todos</Button>
+                    <Button variant="ghost" className="text-action-primary font-medium" onClick={() => navigate(withTerritory('/directory'))}>Ver todos</Button>
                 </div>
 
                 {featured.length ? (
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-space-6">
                         {featured.map((b) => (
-                            <BusinessCard key={b.id} business={b} />
+                            <BusinessCard key={b.id} business={b} territoryQuery={territoryQuery} />
                         ))}
                     </div>
                 ) : (

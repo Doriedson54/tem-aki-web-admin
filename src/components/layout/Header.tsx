@@ -1,9 +1,15 @@
 import { Button } from "../ui/Button";
 import { Menu, X, User as UserIcon, LogOut, Heart, LayoutDashboard } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
-import { useState, useRef, useEffect } from "react";
+import { Link, useNavigate, useLocation } from "react-router-dom";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { appLogo } from "../../config/branding";
+import {
+  EMPTY_TERRITORY,
+  buildTerritorySearch,
+  readStoredTerritory,
+  readTerritorySelection,
+} from "../../lib/territorySelection";
 
 type NavigatorStandalone = Navigator & { standalone?: boolean };
 
@@ -14,6 +20,19 @@ export function Header() {
     const [isProfileOpen, setIsProfileOpen] = useState(false);
     const [isStandalone, setIsStandalone] = useState(false);
     const profileRef = useRef<HTMLDivElement>(null);
+
+    // PACOTE 2C.1 — Preserva município/bairro nos links internos do site. A
+    // seleção vem da URL atual e, na ausência dela, da preferência memorizada.
+    const location = useLocation();
+    const territoryQuery = useMemo(() => {
+        const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+        const selection = fromUrl.municipality || fromUrl.neighborhood ? fromUrl : readStoredTerritory() ?? EMPTY_TERRITORY;
+        return buildTerritorySearch(selection);
+    }, [location.search]);
+    const withTerritory = (path: string) => {
+        if (!territoryQuery) return path;
+        return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+    };
 
     const toggleMenu = () => setIsMenuOpen(!isMenuOpen);
 
@@ -59,14 +78,14 @@ export function Header() {
     return (
         <header className="fixed top-0 left-0 w-full z-50 bg-surface-section border-b border-border-default shadow-sm text-sm">
             <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-                <Link to="/" className="flex items-center gap-3 h-full text-action-primary hover:opacity-90 transition-opacity">
+                <Link to="/bairro" className="flex items-center gap-3 h-full text-action-primary hover:opacity-90 transition-opacity">
                     <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 md:h-11 w-auto max-w-[210px] object-contain" />
                 </Link>
 
                 <nav className="hidden md:flex items-center gap-space-6">
-                    <Link to="/" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início</Link>
-                    <Link to="/directory" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Buscar Negócios</Link>
-                    <Link to="/map" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Mapa</Link>
+                    <Link to="/bairro" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início</Link>
+                    <Link to={withTerritory("/directory")} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Buscar Negócios</Link>
+                    <Link to={withTerritory("/map")} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Mapa</Link>
                     <Link to="/about" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Sobre</Link>
                     {!isStandalone && (
                         <Link to="/download">
@@ -168,8 +187,8 @@ export function Header() {
                         </div>
                     )}
 
-                    <Link to="/" className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Início</Link>
-                    <Link to="/directory" className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Buscar Negócios</Link>
+                    <Link to="/bairro" className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Início</Link>
+                    <Link to={withTerritory("/directory")} className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Buscar Negócios</Link>
 
                     {user ? (
                         <>

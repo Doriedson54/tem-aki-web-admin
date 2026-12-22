@@ -1,11 +1,21 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronRight, Filter, MapPin, MessageCircle, Phone, Search } from "lucide-react";
 import api from "../services/api";
-import type { ApiResponse, Business, Category, Subcategory } from "../types";
+import type { ApiResponse, Business, Category, Municipality, Neighborhood, Subcategory } from "../types";
 import { Input } from "../components/ui/Input";
 import { Button } from "../components/ui/Button";
+import { TerritorySelector } from "../components/TerritorySelector";
 import { appMeta } from "../config/appMeta";
+import {
+  buildTerritoryQuery,
+  buildTerritorySearch,
+  changeMunicipality,
+  clearStoredTerritory,
+  readStoredTerritory,
+  readTerritorySelection,
+  resolveInitialTerritory,
+} from "../lib/territorySelection";
 
 function DirectorySkeletonCard() {
   return (
@@ -29,14 +39,20 @@ function DirectorySkeletonCard() {
   );
 }
 
-const BusinessListItem = memo(function BusinessListItem({ business }: { business: Business }) {
+const BusinessListItem = memo(function BusinessListItem({
+  business,
+  territoryQuery,
+}: {
+  business: Business;
+  territoryQuery: string;
+}) {
   const reviewCount = typeof business.review_count === "number" ? business.review_count : 0;
   const reviewsLabel = reviewCount === 1 ? "avaliação" : "avaliações";
   const ratingText = business.rating ? Number(business.rating).toFixed(1) : null;
 
   return (
     <Link
-      to={`/app/business/${business.id}`}
+      to={territoryQuery ? `/app/business/${business.id}?${territoryQuery}` : `/app/business/${business.id}`}
       className="group overflow-hidden rounded-[26px] border border-black/5 bg-white shadow-[0_18px_34px_rgba(15,23,42,0.06)] transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_22px_40px_rgba(15,23,42,0.10)]"
     >
       <div className="relative aspect-[16/10] overflow-hidden bg-surface-subtle">
@@ -102,6 +118,7 @@ const BusinessListItem = memo(function BusinessListItem({ business }: { business
 });
 
 export function AppDirectory() {
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -110,6 +127,20 @@ export function AppDirectory() {
   const [name, setName] = useState(searchParams.get("search") || "");
   const [selectedCategory, setSelectedCategory] = useState(searchParams.get("category") || "");
   const [selectedSubcategory, setSelectedSubcategory] = useState(searchParams.get("subcategory") || "");
+  // PACOTE 2C.1 — A lista do app é uma rota territorial: a seleção inicial vem
+  // da URL e, quando ausente, da última preferência memorizada (por IDs).
+  const [selectedMunicipality, setSelectedMunicipality] = useState(
+    () => resolveInitialTerritory(searchParams).municipality
+  );
+  const [selectedNeighborhood, setSelectedNeighborhood] = useState(
+    () => resolveInitialTerritory(searchParams).neighborhood
+  );
+
+  // Listas carregadas pelo TerritorySelector, usadas para validar a preferência.
+  const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
+  const [municipalitiesLoaded, setMunicipalitiesLoaded] = useState(false);
+  const [neighborhoods, setNeighborhoods] = useState<Neighborhood[]>([]);
+  const [neighborhoodsLoaded, setNeighborhoodsLoaded] = useState(false);
   const [isFilterFocused, setIsFilterFocused] = useState(false);
   const [keyboardInset, setKeyboardInset] = useState(0);
   const filterCardRef = useRef<HTMLDivElement | null>(null);
@@ -189,24 +220,72 @@ export function AppDirectory() {
   }, [selectedCategory]);
 
   useEffect(() => {
+    const territory = resolveInitialTerritory(searchParams);
     setName(searchParams.get("search") || "");
     setSelectedCategory(searchParams.get("category") || "");
     setSelectedSubcategory(searchParams.get("subcategory") || "");
+    setSelectedMunicipality(territory.municipality);
+    setSelectedNeighborhood(territory.neighborhood);
   }, [searchParams]);
+
+  // Ao trocar de município a lista anterior de bairros deixa de ser válida.
+  useEffect(() => {
+    setNeighborhoodsLoaded(false);
+  }, [selectedMunicipality]);
+
+  // PACOTE 2C.1 — Entrada por bairro: quando a URL não trouxer território,
+  // recupera a última seleção memorizada e a reflete na URL. Sem preferência,
+  // encaminha o usuário à tela de seleção do app (nunca assume Nova Terra).
+  useEffect(() => {
+    const fromUrl = readTerritorySelection(searchParams);
+    if (fromUrl.municipality) return;
+
+    const stored = readStoredTerritory();
+    if (stored?.municipality) {
+      const params = new URLSearchParams(searchParams);
+      Object.entries(buildTerritoryQuery(stored)).forEach(([key, value]) => params.set(key, value));
+      setSearchParams(params, { replace: true });
+      return;
+    }
+
+    navigate("/app/bairro", { replace: true });
+  }, [searchParams, setSearchParams, navigate]);
+
+  // A preferência só é utilizada se o município continuar ativo.
+  useEffect(() => {
+    if (!municipalitiesLoaded || !selectedMunicipality) return;
+    if (municipalities.some((item) => item.id === selectedMunicipality)) return;
+    clearStoredTerritory();
+    navigate("/app/bairro", { replace: true });
+  }, [municipalitiesLoaded, municipalities, selectedMunicipality, navigate]);
+
+  // O bairro precisa existir na lista do município (pertencimento).
+  useEffect(() => {
+    if (!neighborhoodsLoaded || !selectedMunicipality || !selectedNeighborhood) return;
+    if (neighborhoods.some((item) => item.id === selectedNeighborhood)) return;
+    clearStoredTerritory();
+    navigate(`/app/bairro?municipality=${encodeURIComponent(selectedMunicipality)}`, { replace: true });
+  }, [neighborhoodsLoaded, neighborhoods, selectedMunicipality, selectedNeighborhood, navigate]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       try {
-        const params: Record<string, string> = {};
         const search = searchParams.get("search");
         const category = searchParams.get("category");
         const subcategory = searchParams.get("subcategory");
+        // O território efetivo vem da URL e, quando ausente, da preferência.
+        const territory = resolveInitialTerritory(searchParams);
+        const municipality = territory.municipality;
+        const neighborhood = territory.neighborhood;
 
+        const params: Record<string, string> = {};
         if (search) params.search = search;
         if (category) params.category = category;
         if (subcategory) params.subcategory = subcategory;
+        if (municipality) params.municipality = municipality;
+        if (neighborhood) params.neighborhood = neighborhood;
 
         const response = await api.get<ApiResponse<Business[]>>("/businesses", { params });
         let items = Array.isArray(response.data?.data) ? response.data.data : [];
@@ -283,6 +362,16 @@ export function AppDirectory() {
     }, 180);
   };
 
+  const handleMunicipalityChange = (municipalityId: string) => {
+    // Troca de município limpa o bairro anteriormente selecionado.
+    const next = changeMunicipality(
+      { municipality: selectedMunicipality, neighborhood: selectedNeighborhood },
+      municipalityId
+    );
+    setSelectedMunicipality(next.municipality);
+    setSelectedNeighborhood(next.neighborhood);
+  };
+
   const handleSearch = () => {
     const normalizedSearch = name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
     if (normalizedSearch.length > 0 && normalizedSearch.length < 2) {
@@ -293,6 +382,10 @@ export function AppDirectory() {
     if (name.trim()) params.search = name.trim();
     if (selectedCategory) params.category = selectedCategory;
     if (selectedSubcategory) params.subcategory = selectedSubcategory;
+    Object.assign(
+      params,
+      buildTerritoryQuery({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood })
+    );
     setSearchParams(params);
   };
 
@@ -300,10 +393,33 @@ export function AppDirectory() {
     setName("");
     setSelectedCategory("");
     setSelectedSubcategory("");
-    setSearchParams({});
+    // A entrada é por bairro: limpar filtros preserva município/bairro.
+    setSearchParams(buildTerritoryQuery({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood }));
   };
 
-  const activeFilterCount = [name.trim(), selectedCategory, selectedSubcategory].filter(Boolean).length;
+  // Retorno à tela territorial do app levando a seleção atual como
+  // pré-preenchimento, sem apagar a preferência memorizada.
+  const swapTerritoryPath = useMemo(() => {
+    const query = new URLSearchParams(
+      buildTerritoryQuery({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood })
+    ).toString();
+    return `/app/bairro${query ? `?${query}` : ""}`;
+  }, [selectedMunicipality, selectedNeighborhood]);
+
+  // PACOTE 2C.1 — Complemento territorial reaproveitado nos links internos
+  // (cards de negócio) para preservar a seleção ao abrir os detalhes.
+  const territoryQuery = useMemo(
+    () => buildTerritorySearch({ municipality: selectedMunicipality, neighborhood: selectedNeighborhood }),
+    [selectedMunicipality, selectedNeighborhood]
+  );
+
+  const activeFilterCount = [
+    name.trim(),
+    selectedCategory,
+    selectedSubcategory,
+    selectedMunicipality,
+    selectedNeighborhood,
+  ].filter(Boolean).length;
 
   return (
     <div
@@ -402,6 +518,24 @@ export function AppDirectory() {
                 </div>
               </div>
             </div>
+
+            <TerritorySelector
+              variant="app"
+              municipality={selectedMunicipality}
+              neighborhood={selectedNeighborhood}
+              onMunicipalityChange={handleMunicipalityChange}
+              onNeighborhoodChange={setSelectedNeighborhood}
+              onFieldFocus={handleFieldFocus}
+              onFieldBlur={handleFieldBlur}
+              onMunicipalitiesLoaded={(items) => {
+                setMunicipalities(items);
+                setMunicipalitiesLoaded(true);
+              }}
+              onNeighborhoodsLoaded={(items) => {
+                setNeighborhoods(items);
+                setNeighborhoodsLoaded(true);
+              }}
+            />
           </div>
 
           <div className="mt-space-4 md:mt-space-6 flex flex-col sm:flex-row gap-space-3 sm:items-center sm:justify-between">
@@ -409,8 +543,17 @@ export function AppDirectory() {
               <Button onClick={handleSearch} size="sm" className="h-11 rounded-[16px] px-6">Buscar</Button>
               <Button variant="secondary" onClick={clearFilters} size="sm" className="h-11 rounded-[16px] px-5">Limpar</Button>
             </div>
-            <div className="rounded-full bg-slate-100 px-space-4 py-space-2 text-text-sm font-medium text-text-muted">
-              {loading ? "Carregando..." : favoritesOnly ? `${businesses.length} favorito(s)` : `${businesses.length} resultado(s)`}
+            <div className="flex flex-wrap items-center gap-space-3">
+              <Link
+                to={swapTerritoryPath}
+                className="inline-flex h-11 items-center gap-space-2 rounded-[16px] border border-[#E7DDD2] bg-white px-space-5 text-text-sm font-semibold text-[#B86A1A]"
+              >
+                <MapPin className="h-4 w-4" />
+                Trocar de bairro
+              </Link>
+              <div className="rounded-full bg-slate-100 px-space-4 py-space-2 text-text-sm font-medium text-text-muted">
+                {loading ? "Carregando..." : favoritesOnly ? `${businesses.length} favorito(s)` : `${businesses.length} resultado(s)`}
+              </div>
             </div>
           </div>
         </div>
@@ -426,7 +569,7 @@ export function AppDirectory() {
         ) : businesses.length ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-space-4 md:gap-space-5">
             {businesses.map((business) => (
-              <BusinessListItem key={business.id} business={business} />
+              <BusinessListItem key={business.id} business={business} territoryQuery={territoryQuery} />
             ))}
           </div>
         ) : (

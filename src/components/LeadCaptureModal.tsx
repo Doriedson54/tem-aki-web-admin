@@ -65,7 +65,7 @@ export function LeadCaptureModal({ isOpen, onClose, onSuccess, searchTerm }: Lea
                     </div>
                     <h2 className="text-text-2xl font-bold mb-space-2">Acesse as melhores ofertas!</h2>
                     <p className="opacity-90 text-text-sm">
-                        Cadastre-se rapidamente para ver todos os negócios e serviços da Nova Terra.
+                        Cadastre-se rapidamente para ver todos os negócios e serviços do seu bairro.
                     </p>
                 </div>
 

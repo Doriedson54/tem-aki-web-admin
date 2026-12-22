@@ -7,6 +7,13 @@ import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { trackBusinessEvent } from "../services/businessEvents";
 import { buildMapRouteLink, buildWhatsAppLink, calculateDistanceMeters, formatDistance, normalizeText } from "../lib/businessLocation";
+import {
+  EMPTY_TERRITORY,
+  buildTerritoryQuery,
+  buildTerritorySearch,
+  readStoredTerritory,
+  readTerritorySelection,
+} from "../lib/territorySelection";
 
 type NearbyBusiness = Business & { distance_meters: number };
 
@@ -88,6 +95,22 @@ function NearbyFilterChip({
 
 export function AppNearby() {
     const location = useLocation();
+
+    // PACOTE 2C.1 — Negócios próximos respeitam o território selecionado: a
+    // seleção vem da URL atual e, na ausência dela, da preferência memorizada.
+    const territory = useMemo(() => {
+        const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+        if (fromUrl.municipality || fromUrl.neighborhood) return fromUrl;
+        return readStoredTerritory() ?? EMPTY_TERRITORY;
+    }, [location.search]);
+    const municipality = territory.municipality;
+    const neighborhood = territory.neighborhood;
+    const territoryQuery = useMemo(() => buildTerritorySearch(territory), [territory]);
+    const withTerritory = (path: string) => {
+        if (!territoryQuery) return path;
+        return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+    };
+
     const [businesses, setBusinesses] = useState<Business[]>([]);
     const [loading, setLoading] = useState(true);
     const [locating, setLocating] = useState(false);
@@ -105,7 +128,10 @@ export function AppNearby() {
         (async () => {
             setLoading(true);
             try {
-                const response = await api.get<ApiResponse<Business[]>>("/businesses?limit=200");
+                // Os estabelecimentos são filtrados pelo território selecionado;
+                // o fallback legado de associação é resolvido no backend.
+                const params: Record<string, string | number> = { limit: 200, ...buildTerritoryQuery(territory) };
+                const response = await api.get<ApiResponse<Business[]>>("/businesses", { params });
                 if (!cancelled && response.data.success) {
                     setBusinesses(Array.isArray(response.data.data) ? response.data.data : []);
                 }
@@ -119,7 +145,7 @@ export function AppNearby() {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [municipality, neighborhood]);
 
     const businessesWithCoords = useMemo(
         () =>
@@ -426,7 +452,7 @@ export function AppNearby() {
 
                                             <div className="mt-auto flex items-center gap-2">
                                                 <Link
-                                                    to={`/app/business/${business.id}`}
+                                                    to={withTerritory(`/app/business/${business.id}`)}
                                                     className="inline-flex h-8 flex-1 items-center justify-center rounded-radius-md bg-action-primary px-2 text-[11px] font-semibold text-text-on-brand"
                                                     onClick={() => registerNearbyEvent(business.id, "map_click", "nearby_profile_click")}
                                                 >

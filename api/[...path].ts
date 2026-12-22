@@ -24,6 +24,16 @@ import {
 } from '../server/statistics.js';
 import { rankBusinessesBySearch, foldForSearch, SEARCH_CANDIDATE_LIMIT } from '../server/search.js';
 import {
+  filterBusinessesByTerritory,
+  matchMunicipalities,
+  planTerritoryQuery,
+  type BusinessNeighborhoodRow,
+  type MunicipalityRow,
+  type NeighborhoodRow,
+  type TerritoryQueryPlan,
+} from '../server/territory.js';
+import { validateBusinessNeighborhoodAssignments } from '../server/businessTerritory.js';
+import {
   applyBillingNoStoreHeaders,
   billingRateLimitKeyHash,
   billingSessionAbsExpiry,
@@ -1177,6 +1187,131 @@ async function attachBusinessReviewMetricsAndSort(supabase: ReturnType<typeof ge
   });
 }
 
+// --- Território multibairro (API) -------------------------------------------
+// Municípios/bairros ativos e associações negócio<->bairro são lidos SEMPRE pelo
+// backend com service_role (getSupabaseAdmin). O frontend nunca acessa as
+// tabelas territoriais diretamente.
+async function loadActiveTerritory(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+): Promise<{ municipalities: MunicipalityRow[]; neighborhoods: NeighborhoodRow[] }> {
+  const [muniRes, neighRes] = await Promise.all([
+    supabase.from('municipalities').select('id, name, state, slug, status').eq('status', 'active'),
+    supabase.from('neighborhoods').select('id, municipality_id, name, slug, status').eq('status', 'active'),
+  ]);
+  if (muniRes.error) throw muniRes.error;
+  if (neighRes.error) throw neighRes.error;
+  return {
+    municipalities: (muniRes.data || []) as MunicipalityRow[],
+    neighborhoods: (neighRes.data || []) as NeighborhoodRow[],
+  };
+}
+
+async function loadBusinessNeighborhoods(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  businessIds: string[],
+): Promise<BusinessNeighborhoodRow[]> {
+  if (!businessIds.length) return [];
+  const { data, error } = await supabase
+    .from('business_neighborhoods')
+    .select('business_id, neighborhood_id, is_primary')
+    .in('business_id', businessIds);
+  if (error) throw error;
+  return (data || []) as BusinessNeighborhoodRow[];
+}
+
+// Resolve o plano territorial de uma consulta de estabelecimentos.
+//
+// Política fail-closed (R4): qualquer falha ao consultar municípios, bairros
+// resulta em HTTP 500 — NUNCA em uma consulta legada aparentemente bem-sucedida.
+// Combinação ambígua/inválida é sinalizada em `plan.error` (HTTP 400). Sem
+// parâmetros territoriais não há filtro (preserva o comportamento anterior).
+async function resolveTerritoryPlan(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  municipalityParam: string | undefined,
+  neighborhoodParam: string | undefined,
+): Promise<TerritoryQueryPlan> {
+  const municipality = (municipalityParam || '').trim();
+  const neighborhood = (neighborhoodParam || '').trim();
+  if (!municipality && !neighborhood) {
+    return { mode: 'none', targetNeighborhoodIds: [], legacyFields: [], legacyText: null, error: null };
+  }
+
+  let reference: { municipalities: MunicipalityRow[]; neighborhoods: NeighborhoodRow[] };
+  try {
+    reference = await loadActiveTerritory(supabase);
+  } catch (error) {
+    console.error('[territory] falha ao consultar municípios/bairros', {
+      municipality,
+      neighborhood,
+      error: normalizeSupabaseError(error),
+    });
+    const failure = new Error('Falha ao consultar dados territoriais') as Error & { statusCode?: number };
+    failure.statusCode = 500;
+    throw failure;
+  }
+
+  return planTerritoryQuery({
+    municipalityParam: municipality,
+    neighborhoodParam: neighborhood,
+    municipalities: reference.municipalities,
+    neighborhoods: reference.neighborhoods,
+  });
+}
+
+// Aplica o filtro territorial (associações + fallback legado) a uma lista já
+// carregada do banco. Reutilizado por /businesses, /businesses/search,
+// /businesses/category/:id e /businesses/subcategory/:id para evitar
+// implementações divergentes. Falha ao consultar associações => HTTP 500.
+async function applyTerritoryFilter(
+  supabase: ReturnType<typeof getSupabaseAdmin>,
+  plan: TerritoryQueryPlan,
+  list: Array<Record<string, unknown>>,
+): Promise<Array<Record<string, unknown>>> {
+  if (plan.mode !== 'territory') return list;
+  const ids = list
+    .map((row) => row?.id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+
+  let associations: BusinessNeighborhoodRow[];
+  try {
+    associations = await loadBusinessNeighborhoods(supabase, ids);
+  } catch (error) {
+    console.error('[territory] falha ao consultar associações territoriais', {
+      count: ids.length,
+      error: normalizeSupabaseError(error),
+    });
+    const failure = new Error('Falha ao consultar associações territoriais') as Error & { statusCode?: number };
+    failure.statusCode = 500;
+    throw failure;
+  }
+
+  return filterBusinessesByTerritory({ businesses: list, associations, plan });
+}
+
+// Tamanho de página ao buscar TODAS as linhas de uma consulta territorial. O
+// PostgREST limita a resposta padrão (~1000 linhas); sem paginação completa o
+// filtro territorial descartaria estabelecimentos legítimos fora da 1ª página.
+const TERRITORY_FETCH_PAGE_SIZE = 1000;
+const TERRITORY_FETCH_MAX_PAGES = 100;
+
+type PagedQuery = {
+  range: (from: number, to: number) => PromiseLike<{ data: unknown; error: unknown }>;
+};
+
+async function fetchAllRowsPaged<T>(makeQuery: () => PagedQuery): Promise<{ data: T[]; error: unknown }> {
+  const all: T[] = [];
+  for (let page = 0; page < TERRITORY_FETCH_MAX_PAGES; page += 1) {
+    const from = page * TERRITORY_FETCH_PAGE_SIZE;
+    const to = from + TERRITORY_FETCH_PAGE_SIZE - 1;
+    const { data, error } = await makeQuery().range(from, to);
+    if (error) return { data: all, error };
+    const rows = Array.isArray(data) ? (data as T[]) : [];
+    all.push(...rows);
+    if (rows.length < TERRITORY_FETCH_PAGE_SIZE) break;
+  }
+  return { data: all, error: null };
+}
+
 function getPathSegments(req: ApiRequest): string[] {
   const raw = req.query?.path;
   if (!raw) {
@@ -2253,6 +2388,62 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       return methodNotAllowed(res);
     }
 
+    if (resource === 'municipalities') {
+      const supabase = getSupabaseAdmin();
+
+      // Consulta pública (somente leitura) de municípios ATIVOS. Todo o acesso
+      // passa pelo backend (service_role); o frontend não lê a tabela direto.
+      if (!a && req.method === 'GET') {
+        const stateRaw = (getQuery(req, 'state') || '').trim().toUpperCase();
+        let q = supabase
+          .from('municipalities')
+          .select('id, name, state, slug, center_lat, center_lng')
+          .eq('status', 'active')
+          .order('name', { ascending: true });
+        if (stateRaw) q = q.eq('state', stateRaw);
+        const { data, error } = await q;
+        if (error) return json(res, 500, { success: false, message: error.message });
+        return json(res, 200, { success: true, data: data || [] });
+      }
+
+      return methodNotAllowed(res);
+    }
+
+    if (resource === 'neighborhoods') {
+      const supabase = getSupabaseAdmin();
+
+      // Consulta pública (somente leitura) de bairros ATIVOS, opcionalmente
+      // filtrados por município (?municipality=<id|slug|nome>).
+      if (!a && req.method === 'GET') {
+        const municipalityParam = getQuery(req, 'municipality');
+        let q = supabase
+          .from('neighborhoods')
+          .select('id, municipality_id, name, slug, center_lat, center_lng, municipality:municipalities(id,name,state,slug)')
+          .eq('status', 'active')
+          .order('name', { ascending: true });
+
+        if (municipalityParam && municipalityParam.trim()) {
+          const muniRes = await supabase.from('municipalities').select('id, name, state, slug, status').eq('status', 'active');
+          if (muniRes.error) return json(res, 500, { success: false, message: muniRes.error.message });
+          const match = matchMunicipalities((muniRes.data || []) as MunicipalityRow[], municipalityParam);
+          if (match.kind === 'ambiguous') {
+            return json(res, 400, {
+              success: false,
+              message: `Município "${municipalityParam}" é ambíguo (${match.rows.length} correspondências). Informe o slug ou o ID.`,
+            });
+          }
+          if (match.kind === 'none') return json(res, 200, { success: true, data: [] });
+          q = q.in('municipality_id', match.rows.map((m) => m.id));
+        }
+
+        const { data, error } = await q;
+        if (error) return json(res, 500, { success: false, message: error.message });
+        return json(res, 200, { success: true, data: data || [] });
+      }
+
+      return methodNotAllowed(res);
+    }
+
     if (resource === 'businesses') {
       const supabase = getSupabaseAdmin();
       const requester = await (async () => {
@@ -2422,11 +2613,20 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         if (hasSearchParam && !hasSearch) return json(res, 200, { success: true, data: [] });
         const category = getQuery(req, 'category');
         const subcategory = getQuery(req, 'subcategory');
-        const neighborhood = getQuery(req, 'neighborhood');
+        // Filtro territorial (multibairro): ?municipality / ?neighborhood são
+        // resolvidos nas tabelas territoriais (backend/service_role) e, quando
+        // houver associação, ela prevalece sobre o texto legado.
+        const municipalityParam = getQuery(req, 'municipality');
+        const neighborhoodParam = getQuery(req, 'neighborhood');
+        const plan = await resolveTerritoryPlan(supabase, municipalityParam, neighborhoodParam);
+        if (plan.error) return json(res, plan.error.status, { success: false, message: plan.error.message });
+        const isTerritory = plan.mode === 'territory';
         const limitRaw = getQuery(req, 'limit');
         const limit = limitRaw ? Number.parseInt(limitRaw, 10) : null;
+        const hasLimit = Number.isFinite(limit) && (limit as number) > 0;
 
-        const buildQuery = () => {
+        // Filtros de status/categoria/subcategoria/legado (sem limite/paginação).
+        const buildBaseQuery = () => {
           let q = supabase
             .from('businesses')
             .select('*, category:categories(id,name), subcategory:subcategories(id,name)')
@@ -2434,23 +2634,47 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
           if (!isAdmin) q = q.eq('status', 'active');
           if (category) q = q.eq('category_id', category);
           if (subcategory) q = q.eq('subcategory_id', subcategory);
-          if (neighborhood) q = q.ilike('neighborhood', `%${neighborhood}%`);
-          // Em buscas, o filtro textual e o ranking sao aplicados em memoria (tolerante a erros).
-          if (hasSearch) q = q.limit(SEARCH_CANDIDATE_LIMIT);
-          else if (Number.isFinite(limit) && (limit as number) > 0) q = q.limit(limit as number);
+          // Compatibilidade: parâmetro não resolvido em território mantém o
+          // filtro textual legado (neighborhood/city) direto no banco.
+          if (plan.mode === 'legacy' && plan.legacyText) {
+            for (const field of plan.legacyFields) q = q.ilike(field, `%${plan.legacyText}%`);
+          }
           return q;
         };
 
-        const { data, error } = await buildQuery();
+        let list: Array<Record<string, unknown>>;
+        if (isTerritory) {
+          // Paginação completa (R7): busca TODAS as linhas antes de filtrar
+          // pelas associações, sem descartar pelo limite padrão do PostgREST.
+          const { data, error } = await fetchAllRowsPaged<Record<string, unknown>>(() => buildBaseQuery());
+          if (error) {
+            const message = (error as { message?: string })?.message || 'Falha na consulta';
+            return json(res, 500, { success: false, message });
+          }
+          list = data;
+        } else {
+          let q = buildBaseQuery();
+          // Em buscas, o filtro textual e o ranking sao aplicados em memoria
+          // (tolerante a erros). No modo legado, o limite e aplicado no banco.
+          if (hasSearch) q = q.limit(SEARCH_CANDIDATE_LIMIT);
+          else if (hasLimit) q = q.limit(limit as number);
+          const { data, error } = await q;
+          if (error) return json(res, 500, { success: false, message: error.message });
+          list = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+        }
 
-        if (error) return json(res, 500, { success: false, message: error.message });
-        const list = Array.isArray(data) ? data : [];
+        // Modo territorial: considera TODAS as associações de cada negócio e
+        // aplica o texto legado apenas aos negócios SEM associação (Nova Terra).
+        list = await applyTerritoryFilter(supabase, plan, list);
+
         let sorted: Array<Record<string, unknown>> = !isAdmin
           ? await attachBusinessReviewMetricsAndSort(supabase, list)
-          : (list as Array<Record<string, unknown>>);
+          : list;
         if (hasSearch) {
           sorted = rankBusinessesBySearch(sorted, search);
-          if (Number.isFinite(limit) && (limit as number) > 0) sorted = sorted.slice(0, limit as number);
+          if (hasLimit) sorted = sorted.slice(0, limit as number);
+        } else if (isTerritory && hasLimit) {
+          sorted = sorted.slice(0, limit as number);
         }
         return json(res, 200, { success: true, data: sorted });
       }
@@ -2526,31 +2750,71 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
       }
 
       if (a === 'category' && b && req.method === 'GET') {
-        let q = supabase
-          .from('businesses')
-          .select('*, category:categories(id,name)')
-          .eq('category_id', b)
-          .order('created_at', { ascending: false });
-        if (!isAdmin) q = q.eq('status', 'active');
-        const { data, error } = await q;
+        const plan = await resolveTerritoryPlan(supabase, getQuery(req, 'municipality'), getQuery(req, 'neighborhood'));
+        if (plan.error) return json(res, plan.error.status, { success: false, message: plan.error.message });
+        const buildBaseQuery = () => {
+          let q = supabase
+            .from('businesses')
+            .select('*, category:categories(id,name)')
+            .eq('category_id', b)
+            .order('created_at', { ascending: false });
+          if (!isAdmin) q = q.eq('status', 'active');
+          if (plan.mode === 'legacy' && plan.legacyText) {
+            for (const field of plan.legacyFields) q = q.ilike(field, `%${plan.legacyText}%`);
+          }
+          return q;
+        };
 
-        if (error) return json(res, 500, { success: false, message: error.message });
-        const list = Array.isArray(data) ? data : [];
+        let list: Array<Record<string, unknown>>;
+        if (plan.mode === 'territory') {
+          const { data, error } = await fetchAllRowsPaged<Record<string, unknown>>(() => buildBaseQuery());
+          if (error) {
+            const message = (error as { message?: string })?.message || 'Falha na consulta';
+            return json(res, 500, { success: false, message });
+          }
+          list = data;
+        } else {
+          const { data, error } = await buildBaseQuery();
+          if (error) return json(res, 500, { success: false, message: error.message });
+          list = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+        }
+
+        list = await applyTerritoryFilter(supabase, plan, list);
         const sorted = !isAdmin ? await attachBusinessReviewMetricsAndSort(supabase, list) : list;
         return json(res, 200, { success: true, data: sorted });
       }
 
       if (a === 'subcategory' && b && req.method === 'GET') {
-        let q = supabase
-          .from('businesses')
-          .select('*, category:categories(id,name)')
-          .eq('subcategory_id', b)
-          .order('created_at', { ascending: false });
-        if (!isAdmin) q = q.eq('status', 'active');
-        const { data, error } = await q;
+        const plan = await resolveTerritoryPlan(supabase, getQuery(req, 'municipality'), getQuery(req, 'neighborhood'));
+        if (plan.error) return json(res, plan.error.status, { success: false, message: plan.error.message });
+        const buildBaseQuery = () => {
+          let q = supabase
+            .from('businesses')
+            .select('*, category:categories(id,name)')
+            .eq('subcategory_id', b)
+            .order('created_at', { ascending: false });
+          if (!isAdmin) q = q.eq('status', 'active');
+          if (plan.mode === 'legacy' && plan.legacyText) {
+            for (const field of plan.legacyFields) q = q.ilike(field, `%${plan.legacyText}%`);
+          }
+          return q;
+        };
 
-        if (error) return json(res, 500, { success: false, message: error.message });
-        const list = Array.isArray(data) ? data : [];
+        let list: Array<Record<string, unknown>>;
+        if (plan.mode === 'territory') {
+          const { data, error } = await fetchAllRowsPaged<Record<string, unknown>>(() => buildBaseQuery());
+          if (error) {
+            const message = (error as { message?: string })?.message || 'Falha na consulta';
+            return json(res, 500, { success: false, message });
+          }
+          list = data;
+        } else {
+          const { data, error } = await buildBaseQuery();
+          if (error) return json(res, 500, { success: false, message: error.message });
+          list = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+        }
+
+        list = await applyTerritoryFilter(supabase, plan, list);
         const sorted = !isAdmin ? await attachBusinessReviewMetricsAndSort(supabase, list) : list;
         return json(res, 200, { success: true, data: sorted });
       }
@@ -2560,21 +2824,116 @@ export default async function handler(req: ApiRequest, res: ServerResponse) {
         // Pesquisa exige no mínimo 2 caracteres após a normalização (acentos/pontuação/espaços).
         if (foldForSearch(query).length < 2) return json(res, 200, { success: true, data: [] });
 
+        // Filtro territorial (multibairro) também respeitado na busca textual.
+        const plan = await resolveTerritoryPlan(supabase, getQuery(req, 'municipality'), getQuery(req, 'neighborhood'));
+        if (plan.error) return json(res, plan.error.status, { success: false, message: plan.error.message });
+
         let q = supabase
           .from('businesses')
           .select('*, category:categories(id,name), subcategory:subcategories(id,name)')
           .order('created_at', { ascending: false })
           .limit(SEARCH_CANDIDATE_LIMIT);
         if (!isAdmin) q = q.eq('status', 'active');
+        if (plan.mode === 'legacy' && plan.legacyText) {
+          for (const field of plan.legacyFields) q = q.ilike(field, `%${plan.legacyText}%`);
+        }
 
         const { data, error } = await q;
 
         if (error) return json(res, 500, { success: false, message: error.message });
-        const list = Array.isArray(data) ? data : [];
+        let list: Array<Record<string, unknown>> = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+        list = await applyTerritoryFilter(supabase, plan, list);
         const withMetrics: Array<Record<string, unknown>> = !isAdmin
           ? await attachBusinessReviewMetricsAndSort(supabase, list)
-          : (list as Array<Record<string, unknown>>);
+          : list;
         return json(res, 200, { success: true, data: rankBusinessesBySearch(withMetrics, query) });
+      }
+
+      // Pacote 3 — Bairros atendidos por estabelecimento (acesso administrativo).
+      // GET  /businesses/:id/neighborhoods -> associações atuais (bairro + município);
+      // PUT  /businesses/:id/neighborhoods -> substitui a lista de bairros atendidos.
+      // Todo o acesso é mediado pelo backend (service_role); usuários públicos não
+      // alcançam estas rotas (requireAuth + requireRole admin).
+      if (b === 'neighborhoods' && a && req.method === 'GET') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+        if (!isValidUuid(a)) return json(res, 400, { success: false, message: 'id inválido' });
+
+        const { data, error } = await supabase
+          .from('business_neighborhoods')
+          .select(
+            'business_id, neighborhood_id, is_primary, neighborhood:neighborhoods(id, name, slug, municipality:municipalities(id, name, state, slug))',
+          )
+          .eq('business_id', a);
+
+        if (error) return json(res, 500, { success: false, message: error.message });
+        return json(res, 200, { success: true, data: data || [] });
+      }
+
+      if (b === 'neighborhoods' && a && req.method === 'PUT') {
+        const user = await requireAuth(req);
+        requireRole(user, ['admin']);
+        if (!isValidUuid(a)) return json(res, 400, { success: false, message: 'id inválido' });
+
+        const body = await readJson(req);
+        const received = (body as Record<string, unknown>)?.neighborhoods ?? body;
+        const validation = validateBusinessNeighborhoodAssignments(received);
+        if (!validation.ok) return json(res, 400, { success: false, message: validation.message });
+
+        // Preserva estabelecimentos existentes: exige que o negócio exista.
+        const { data: businessRow, error: businessError } = await supabase
+          .from('businesses')
+          .select('id')
+          .eq('id', a)
+          .maybeSingle();
+        if (businessError) return json(res, 500, { success: false, message: businessError.message });
+        if (!businessRow) return json(res, 404, { success: false, message: 'Negócio não encontrado' });
+
+        // Nunca cria bairros: cada associação precisa apontar para um bairro
+        // existente e ativo (a estrutura município -> bairros é validada aqui).
+        const neighborhoodIds = [...new Set(validation.rows.map((row) => row.neighborhood_id))];
+        if (neighborhoodIds.length > 0) {
+          const { data: found, error: foundError } = await supabase
+            .from('neighborhoods')
+            .select('id, status')
+            .in('id', neighborhoodIds);
+          if (foundError) return json(res, 500, { success: false, message: foundError.message });
+
+          const foundRows = Array.isArray(found) ? (found as Array<{ id: string; status?: string | null }>) : [];
+          const foundIds = new Set(foundRows.map((row) => row.id));
+          const missing = neighborhoodIds.filter((id) => !foundIds.has(id));
+          if (missing.length > 0) {
+            return json(res, 400, { success: false, message: `Bairro(s) inexistente(s): ${missing.join(', ')}` });
+          }
+          const inactive = foundRows
+            .filter((row) => typeof row.status === 'string' && row.status.trim().toLowerCase() !== 'active')
+            .map((row) => row.id);
+          if (inactive.length > 0) {
+            return json(res, 400, { success: false, message: `Bairro(s) inativo(s): ${inactive.join(', ')}` });
+          }
+        }
+
+        // Substituição do conjunto: remove as associações atuais e grava as novas
+        // (lista vazia apenas limpa — preserva o negócio sem território).
+        const { error: deleteError } = await supabase.from('business_neighborhoods').delete().eq('business_id', a);
+        if (deleteError) return json(res, 500, { success: false, message: deleteError.message });
+
+        if (validation.rows.length === 0) {
+          return json(res, 200, { success: true, data: [] });
+        }
+
+        const payload = validation.rows.map((row) => ({
+          business_id: a,
+          neighborhood_id: row.neighborhood_id,
+          is_primary: row.is_primary,
+        }));
+        const { data, error } = await supabase
+          .from('business_neighborhoods')
+          .insert(payload)
+          .select('business_id, neighborhood_id, is_primary');
+
+        if (error) return json(res, 500, { success: false, message: error.message });
+        return json(res, 200, { success: true, data: data || [] });
       }
 
       if (a && req.method === 'GET') {

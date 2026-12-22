@@ -8,6 +8,9 @@ interface BusinessCardProps {
     onToggleFavorite?: (e: React.MouseEvent) => void;
     detailsPathPrefix?: string;
     showFavorite?: boolean;
+    // PACOTE 2C.1 — Complemento territorial (município/bairro) preservado no link
+    // para os detalhes, mantendo a seleção ao navegar entre as telas.
+    territoryQuery?: string;
 }
 
 function joinPath(prefix: string | undefined, path: string) {
@@ -17,13 +20,19 @@ function joinPath(prefix: string | undefined, path: string) {
     return `${safePrefix}/${safePath}`;
 }
 
-export function BusinessCard({ business, isFavorite, onToggleFavorite, detailsPathPrefix, showFavorite = true }: BusinessCardProps) {
+function withTerritoryQuery(path: string, territoryQuery?: string) {
+    const query = String(territoryQuery || "").trim();
+    if (!query) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}${query}`;
+}
+
+export function BusinessCard({ business, isFavorite, onToggleFavorite, detailsPathPrefix, showFavorite = true, territoryQuery }: BusinessCardProps) {
     const reviewCount = typeof business.review_count === "number" ? business.review_count : 0;
     const hasReviews = (typeof business.rating === "number" && business.rating > 0) || reviewCount > 0;
     const reviewsLabel = reviewCount === 1 ? "avaliação" : "avaliações";
 
     return (
-        <Link to={joinPath(detailsPathPrefix, `business/${business.id}`)} className="group relative block h-full cursor-pointer">
+        <Link to={withTerritoryQuery(joinPath(detailsPathPrefix, `business/${business.id}`), territoryQuery)} className="group relative block h-full cursor-pointer">
             <article className="bg-surface-card rounded-radius-2xl border border-border-subtle shadow-card hover:shadow-card-hover hover:-translate-y-1.5 transition-all duration-300 overflow-hidden h-full flex flex-col">
                 <div className="relative aspect-[4/3] overflow-hidden bg-surface-subtle">
                     <img

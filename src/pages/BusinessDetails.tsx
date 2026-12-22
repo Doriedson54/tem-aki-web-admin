@@ -12,6 +12,12 @@ import { ReviewsModal } from "../components/ReviewsModal";
 import { favoritesService } from "../services/favorites";
 import { trackBusinessEvent } from "../services/businessEvents";
 import { useAuth } from "../contexts/AuthContext";
+import {
+  EMPTY_TERRITORY,
+  buildTerritorySearch,
+  readStoredTerritory,
+  readTerritorySelection,
+} from "../lib/territorySelection";
 
 function buildWhatsAppLink(rawPhone: string, message: string): string | null {
   const digitsOnly = String(rawPhone || "").replace(/\D/g, "");
@@ -74,7 +80,19 @@ export function BusinessDetails({ mode = "site", backTo }: BusinessDetailsProps)
 
   const { user } = useAuth();
   const allowAccountFeatures = mode === "site";
-  const resolvedBackTo = backTo || (mode === "app" ? "/app" : "/directory");
+  // PACOTE 2C.1 — Preserva município/bairro no retorno à listagem, mantendo a
+  // seleção territorial ao abrir e fechar os detalhes de um negócio.
+  const territoryQuery = useMemo(() => {
+    const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+    const selection =
+      fromUrl.municipality || fromUrl.neighborhood ? fromUrl : readStoredTerritory() ?? EMPTY_TERRITORY;
+    return buildTerritorySearch(selection);
+  }, [location.search]);
+  const withTerritory = (path: string) => {
+    if (!territoryQuery) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+  };
+  const resolvedBackTo = withTerritory(backTo || (mode === "app" ? "/app" : "/directory"));
 
   const imageUrls = useMemo(() => {
     const urls = [business?.image_url, business?.logo_url, ...(images || []).map((img) => img?.image_url)].filter(

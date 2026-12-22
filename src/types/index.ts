@@ -13,6 +13,25 @@ export interface Subcategory {
     created_at?: string;
 }
 
+export interface Municipality {
+    id: string;
+    name: string;
+    state?: string | null;
+    slug?: string;
+    center_lat?: number | null;
+    center_lng?: number | null;
+}
+
+export interface Neighborhood {
+    id: string;
+    municipality_id: string;
+    name: string;
+    slug?: string;
+    center_lat?: number | null;
+    center_lng?: number | null;
+    municipality?: Municipality;
+}
+
 export interface Business {
     id: string;
     name: string;

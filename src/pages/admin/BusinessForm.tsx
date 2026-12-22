@@ -1,12 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import api from "../../services/api";
-import type { ApiResponse, Business, Category, Subcategory } from "../../types";
+import type { ApiResponse, Business, Category, Municipality, Neighborhood, Subcategory } from "../../types";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
 import { MapComponent } from "../../components/MapComponent";
 import { NOVA_TERRA_CENTER, NOVA_TERRA_DEFAULT_ZOOM } from "../../config/geo";
+import {
+    addTerritoryAssignment,
+    ensureSinglePrimary,
+    removeTerritoryAssignment,
+    setPrimaryAssignment,
+    toAssignmentPayload,
+    type TerritoryAssignment,
+} from "../../lib/territoryAssignments";
+
+// Associações territoriais como retornadas por GET /businesses/:id/neighborhoods.
+type BusinessNeighborhoodLink = {
+    neighborhood_id: string;
+    is_primary?: boolean | null;
+    neighborhood?: Neighborhood | null;
+};
 
 type GeocodeResolveResponse = {
     status: "found" | "dubious" | "not_found" | "invalid";
@@ -92,6 +107,13 @@ export function BusinessForm() {
     const [geoMessage, setGeoMessage] = useState("");
     const [showMapPicker, setShowMapPicker] = useState(false);
 
+    // Pacote 3 — Bairros atendidos (território) x endereço físico.
+    const [municipalities, setMunicipalities] = useState<Municipality[]>([]);
+    const [neighborhoodOptions, setNeighborhoodOptions] = useState<Neighborhood[]>([]);
+    const [municipalityFilter, setMunicipalityFilter] = useState("");
+    const [loadingNeighborhoods, setLoadingNeighborhoods] = useState(false);
+    const [assignments, setAssignments] = useState<TerritoryAssignment[]>([]);
+
     const selectedCategory = useMemo(() => form.category_id, [form.category_id]);
 
     useEffect(() => {
@@ -101,6 +123,14 @@ export function BusinessForm() {
             try {
                 const catsRes = await api.get<ApiResponse<Category[]>>("/categories?standard=1");
                 if (!cancelled && catsRes.data.success) setCategories(catsRes.data.data || []);
+
+                // Municípios ativos para localizar os bairros atendidos.
+                try {
+                    const munisRes = await api.get<ApiResponse<Municipality[]>>("/municipalities");
+                    if (!cancelled && munisRes.data.success) setMunicipalities(munisRes.data.data || []);
+                } catch {
+                    if (!cancelled) setMunicipalities([]);
+                }
 
                 if (isEdit && id) {
                     const bRes = await api.get<ApiResponse<Business>>(`/businesses/${id}`);
@@ -136,6 +166,26 @@ export function BusinessForm() {
                             longitude: typeof b.longitude === "number" ? String(b.longitude) : "",
                         });
                     }
+
+                    // Bairros atendidos: tolerante a falhas para não quebrar o
+                    // carregamento do cadastro atual (negócios sem associação).
+                    try {
+                        const linksRes = await api.get<ApiResponse<BusinessNeighborhoodLink[]>>(`/businesses/${id}/neighborhoods`);
+                        if (!cancelled && linksRes.data.success) {
+                            const links = linksRes.data.data || [];
+                            const mapped: TerritoryAssignment[] = links.map((link) => ({
+                                neighborhood_id: link.neighborhood_id,
+                                name: link.neighborhood?.name || "",
+                                municipality_name: link.neighborhood?.municipality?.name || "",
+                                is_primary: Boolean(link.is_primary),
+                            }));
+                            setAssignments(ensureSinglePrimary(mapped));
+                        }
+                    } catch {
+                        if (!cancelled) {
+                            setAssignments([]);
+                        }
+                    }
                 }
             } finally {
                 if (!cancelled) setLoading(false);
@@ -157,8 +207,51 @@ export function BusinessForm() {
         return () => { cancelled = true; };
     }, [selectedCategory]);
 
+    // Bairros ativos do município escolhido, para montar os bairros atendidos.
+    useEffect(() => {
+        let cancelled = false;
+        if (!municipalityFilter) {
+            setNeighborhoodOptions([]);
+            return () => { cancelled = true; };
+        }
+        setLoadingNeighborhoods(true);
+        (async () => {
+            try {
+                const resp = await api.get<ApiResponse<Neighborhood[]>>(
+                    `/neighborhoods?municipality=${encodeURIComponent(municipalityFilter)}`,
+                );
+                if (!cancelled && resp.data.success) setNeighborhoodOptions(resp.data.data || []);
+            } catch {
+                if (!cancelled) setNeighborhoodOptions([]);
+            } finally {
+                if (!cancelled) setLoadingNeighborhoods(false);
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [municipalityFilter]);
+
     const update = (key: keyof FormState, value: string) => {
         setForm((prev) => ({ ...prev, [key]: value }));
+    };
+
+    const toggleNeighborhood = (neighborhood: Neighborhood) => {
+        setAssignments((prev) =>
+            prev.some((entry) => entry.neighborhood_id === neighborhood.id)
+                ? removeTerritoryAssignment(prev, neighborhood.id)
+                : addTerritoryAssignment(prev, {
+                      neighborhood_id: neighborhood.id,
+                      name: neighborhood.name,
+                      municipality_name: neighborhood.municipality?.name,
+                  }),
+        );
+    };
+
+    const removeNeighborhood = (neighborhoodId: string) => {
+        setAssignments((prev) => removeTerritoryAssignment(prev, neighborhoodId));
+    };
+
+    const markPrimaryNeighborhood = (neighborhoodId: string) => {
+        setAssignments((prev) => setPrimaryAssignment(prev, neighborhoodId));
     };
 
     const mapCenter = useMemo<[number, number]>(() => {
@@ -283,6 +376,7 @@ export function BusinessForm() {
                 longitude: form.longitude ? Number(form.longitude) : null,
             };
 
+            let businessId = id;
             if (isEdit && id) {
                 const resp = await api.put(`/businesses/${id}`, payload);
                 if (!resp.data?.success) {
@@ -296,8 +390,23 @@ export function BusinessForm() {
                     setError(resp.data?.message || "Falha ao salvar.");
                     return;
                 }
+                businessId = (resp.data.data as Business | undefined)?.id;
                 setMessage("Negócio criado.");
             }
+
+            // Bairros atendidos via API administrativa. Lista vazia preserva
+            // negócios sem associação territorial. Falha aqui não desfaz o
+            // cadastro principal, mas é reportada ao usuário.
+            if (businessId) {
+                const linksResp = await api.put(`/businesses/${businessId}/neighborhoods`, {
+                    neighborhoods: toAssignmentPayload(assignments),
+                });
+                if (!linksResp.data?.success) {
+                    setError(linksResp.data?.message || "Falha ao salvar os bairros atendidos.");
+                    return;
+                }
+            }
+
             setTimeout(() => navigate("/admin/businesses"), 300);
         } catch {
             setError("Falha ao salvar.");
@@ -506,6 +615,110 @@ export function BusinessForm() {
                                         />
                                     </div>
                                 )}
+                            </Card>
+
+                            <Card className="border-border-subtle p-space-4">
+                                <div className="flex items-center gap-space-3">
+                                    <div className="h-6 w-1 rounded-radius-full bg-action-primary" />
+                                    <h2 className="text-text-lg font-bold text-text-primary">Bairros Atendidos</h2>
+                                </div>
+
+                                <p className="mt-space-2 text-text-sm text-text-secondary">
+                                    Selecione os bairros que este estabelecimento atende. Os bairros atendidos não são o endereço físico informado acima: um mesmo negócio pode atender vários bairros, e um deles será o principal.
+                                </p>
+
+                                <div className="mt-space-4 space-y-space-4">
+                                    <div className="space-y-1">
+                                        <label className="text-text-sm font-semibold text-text-secondary">Município (para localizar os bairros)</label>
+                                        <select
+                                            value={municipalityFilter}
+                                            onChange={(e) => setMunicipalityFilter(e.target.value)}
+                                            className="h-11 w-full rounded-radius-lg border border-border-default/60 bg-surface-card px-4 text-text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus/30 focus-visible:border-border-focus transition-all"
+                                        >
+                                            <option value="">Selecione um município</option>
+                                            {municipalities.map((m) => (
+                                                <option key={m.id} value={m.id}>
+                                                    {m.name}
+                                                    {m.state ? ` - ${m.state}` : ""}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    {municipalityFilter && (
+                                        <div className="space-y-space-2">
+                                            <div className="text-text-sm font-semibold text-text-secondary">Bairros do município</div>
+                                            {loadingNeighborhoods ? (
+                                                <div className="text-text-sm text-text-muted">Carregando bairros...</div>
+                                            ) : neighborhoodOptions.length === 0 ? (
+                                                <div className="text-text-sm text-text-muted">Nenhum bairro cadastrado neste município.</div>
+                                            ) : (
+                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-space-2">
+                                                    {neighborhoodOptions.map((n) => {
+                                                        const checked = assignments.some((entry) => entry.neighborhood_id === n.id);
+                                                        return (
+                                                            <label
+                                                                key={n.id}
+                                                                className="flex items-center gap-space-3 rounded-radius-md border border-border-subtle px-space-3 py-space-2 text-text-sm cursor-pointer"
+                                                            >
+                                                                <input type="checkbox" checked={checked} onChange={() => toggleNeighborhood(n)} className="h-4 w-4" />
+                                                                <span className="text-text-primary">{n.name}</span>
+                                                            </label>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    <div className="space-y-space-2">
+                                        <div className="text-text-sm font-semibold text-text-secondary">Bairros selecionados</div>
+                                        {assignments.length === 0 ? (
+                                            <div className="text-text-sm text-text-muted">
+                                                Nenhum bairro associado. O estabelecimento permanece sem associação territorial.
+                                            </div>
+                                        ) : (
+                                            <ul className="space-y-space-2">
+                                                {assignments.map((entry) => (
+                                                    <li
+                                                        key={entry.neighborhood_id}
+                                                        className="flex items-center justify-between gap-space-3 rounded-radius-md border border-border-subtle px-space-3 py-space-2"
+                                                    >
+                                                        <div className="flex items-center gap-space-2">
+                                                            <span className="text-text-sm text-text-primary">{entry.name || entry.neighborhood_id}</span>
+                                                            {entry.municipality_name && (
+                                                                <span className="text-text-xs text-text-muted">({entry.municipality_name})</span>
+                                                            )}
+                                                            {entry.is_primary && (
+                                                                <span className="rounded-radius-full bg-action-primary/10 px-space-2 py-0.5 text-text-xs font-semibold text-action-primary">
+                                                                    Principal
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <div className="flex items-center gap-space-2">
+                                                            {!entry.is_primary && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => markPrimaryNeighborhood(entry.neighborhood_id)}
+                                                                    className="text-text-xs font-semibold text-action-primary hover:underline"
+                                                                >
+                                                                    Tornar principal
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => removeNeighborhood(entry.neighborhood_id)}
+                                                                className="text-text-xs font-semibold text-status-error hover:underline"
+                                                            >
+                                                                Remover
+                                                            </button>
+                                                        </div>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </div>
+                                </div>
                             </Card>
 
                             <Card className="border-border-subtle p-space-4">

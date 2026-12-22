@@ -1,8 +1,27 @@
 import { Instagram, Facebook } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { useMemo } from "react";
 import { appMeta } from "../../config/appMeta";
+import {
+    EMPTY_TERRITORY,
+    buildTerritorySearch,
+    readStoredTerritory,
+    readTerritorySelection,
+} from "../../lib/territorySelection";
 
 export function Footer() {
+    // PACOTE 2C.1 — Preserva município/bairro nos links internos do site.
+    const location = useLocation();
+    const territoryQuery = useMemo(() => {
+        const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+        const selection = fromUrl.municipality || fromUrl.neighborhood ? fromUrl : readStoredTerritory() ?? EMPTY_TERRITORY;
+        return buildTerritorySearch(selection);
+    }, [location.search]);
+    const withTerritory = (path: string) => {
+        if (!territoryQuery) return path;
+        return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+    };
+
     return (
         <footer className="bg-action-strong text-text-on-dark pt-space-12 pb-space-8">
             <div className="container mx-auto px-space-4">
@@ -25,8 +44,8 @@ export function Footer() {
                     <div>
                         <h4 className="font-semibold text-white mb-space-4">Navegação</h4>
                         <ul className="space-y-space-2">
-                            <li><Link to="/" className="text-text-muted hover:text-white transition-colors">Início</Link></li>
-                            <li><Link to="/directory" className="text-text-muted hover:text-white transition-colors">Categorias</Link></li>
+                            <li><Link to="/bairro" className="text-text-muted hover:text-white transition-colors">Início</Link></li>
+                            <li><Link to={withTerritory("/directory")} className="text-text-muted hover:text-white transition-colors">Categorias</Link></li>
                             <li><Link to="/admin" className="text-text-muted hover:text-white transition-colors">Cadastrar Empresa</Link></li>
                             <li><Link to="/download" className="text-text-muted hover:text-white transition-colors">Instalar aplicativo</Link></li>
                         </ul>

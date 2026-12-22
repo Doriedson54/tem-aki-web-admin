@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { BrowserRouter as Router, Routes, Route, useLocation, Outlet, Link, Navigate, useNavigate } from "react-router-dom";
 import { ArrowLeft, CalendarDays, ChevronDown, CircleCheckBig, Copyright, Grid2x2, Heart, Home as HomeIcon, Info, LocateFixed, Mail, MapPinned, Menu, MessageCircle, Rocket, ShieldCheck, Smartphone, Tag, UserRound, X } from "lucide-react";
 import { MainLayout } from "./layouts/MainLayout";
@@ -11,6 +11,7 @@ import { Download } from "./pages/Download";
 import { AppHome } from "./pages/AppHome";
 import { AppDirectory } from "./pages/AppDirectory";
 import { AppBusinessDetails } from "./pages/AppBusinessDetails";
+import { TerritoryEntry } from "./pages/TerritoryEntry";
 import { AdminLayout } from "./layouts/AdminLayout";
 import { Dashboard } from "./pages/admin/Dashboard";
 import { BusinessList } from "./pages/admin/BusinessList";
@@ -38,6 +39,13 @@ import { appMeta } from "./config/appMeta";
 import { LegalDocumentBody } from "./components/LegalDocument";
 import { privacyPolicyDocument, termsOfServiceDocument, type LegalDocument } from "./content/legalDocuments";
 import { buildWhatsAppLink } from "./lib/businessLocation";
+import {
+  EMPTY_TERRITORY,
+  buildTerritorySearch,
+  readStoredTerritory,
+  readTerritorySelection,
+  type TerritorySelection,
+} from "./lib/territorySelection";
 
 const PRIVACY_EMAIL_SUBJECT = encodeURIComponent("Solicitação LGPD - Titular de dados");
 
@@ -178,7 +186,7 @@ function AppBackButton() {
       return;
     }
 
-    navigate("/app");
+    navigate("/app/bairro");
   };
 
   return (
@@ -473,6 +481,22 @@ function UserAppLayout() {
   const [institutionalOpen, setInstitutionalOpen] = useState(false);
   const hideBottomNav = location.pathname.startsWith("/app/business/");
 
+  // PACOTE 2C.1 — Preserva município/bairro nos links internos do app. A
+  // seleção vem da URL atual e, na ausência dela, da preferência memorizada.
+  const territory = useMemo<TerritorySelection>(() => {
+    const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+    if (fromUrl.municipality || fromUrl.neighborhood) return fromUrl;
+    return readStoredTerritory() ?? EMPTY_TERRITORY;
+  }, [location.search]);
+  const territoryQuery = useMemo(() => buildTerritorySearch(territory), [territory]);
+  const withTerritory = (path: string) => {
+    if (!territoryQuery) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+  };
+  const appSearchParams = new URLSearchParams(location.search);
+  const favoritesOnly = appSearchParams.get("favorites") === "1";
+  const hasCategoryFilter = appSearchParams.has("category");
+
   useEffect(() => {
     setMenuOpen(false);
   }, [location.pathname, location.search, location.hash]);
@@ -491,11 +515,11 @@ function UserAppLayout() {
   }, [menuOpen, menuTransitionMs]);
 
   const menuLinks = [
-    { label: "Início", to: "/app", icon: HomeIcon },
-    { label: "Categorias", to: "/app/categorias", icon: Grid2x2 },
-    { label: "Favoritos", to: "/app/favoritos", icon: Heart },
-    { label: "Mapa", to: "/app/mapa", icon: MapPinned },
-    { label: "Próximos", to: "/app/proximos", icon: LocateFixed },
+    { label: "Início", to: withTerritory("/app/lista"), path: "/app/lista", icon: HomeIcon },
+    { label: "Categorias", to: withTerritory("/app/lista"), path: "/app/lista", icon: Grid2x2 },
+    { label: "Favoritos", to: withTerritory("/app/lista?favorites=1"), path: "/app/lista", icon: Heart },
+    { label: "Mapa", to: withTerritory("/app/mapa"), path: "/app/mapa", icon: MapPinned },
+    { label: "Próximos", to: withTerritory("/app/proximos"), path: "/app/proximos", icon: LocateFixed },
   ];
 
   const institutionalLinks = [
@@ -527,11 +551,26 @@ function UserAppLayout() {
   }, [isInstitutionalActive]);
 
   const bottomNavLinks = [
-    { label: "Início", to: "/app", icon: HomeIcon, isActive: location.pathname === "/app" },
-    { label: "Categorias", to: "/app#categorias", icon: Grid2x2, isActive: location.pathname === "/app" && location.hash === "#categorias" },
-    { label: "Favoritos", to: "/app/lista?favorites=1", icon: Heart, isActive: location.pathname === "/app/lista" && location.search.includes("favorites=1") },
-    { label: "Mapa", to: "/app/mapa", icon: MapPinned, isActive: location.pathname === "/app/mapa" },
-    { label: "Próximos", to: "/app/proximos", icon: LocateFixed, isActive: location.pathname === "/app/proximos" },
+    {
+      label: "Início",
+      to: withTerritory("/app/lista"),
+      icon: HomeIcon,
+      isActive: location.pathname === "/app/lista" && !favoritesOnly && !hasCategoryFilter,
+    },
+    {
+      label: "Categorias",
+      to: withTerritory("/app/lista"),
+      icon: Grid2x2,
+      isActive: location.pathname === "/app/lista" && hasCategoryFilter,
+    },
+    {
+      label: "Favoritos",
+      to: withTerritory("/app/lista?favorites=1"),
+      icon: Heart,
+      isActive: location.pathname === "/app/lista" && favoritesOnly,
+    },
+    { label: "Mapa", to: withTerritory("/app/mapa"), icon: MapPinned, isActive: location.pathname === "/app/mapa" },
+    { label: "Próximos", to: withTerritory("/app/proximos"), icon: LocateFixed, isActive: location.pathname === "/app/proximos" },
   ];
 
   return (
@@ -541,7 +580,7 @@ function UserAppLayout() {
         style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
       >
         <div className="container mx-auto flex h-16 items-center justify-between px-space-4">
-          <Link to="/app" className="flex min-w-0 items-center gap-space-3">
+          <Link to={withTerritory("/app/lista")} className="flex min-w-0 items-center gap-space-3">
             <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
           </Link>
           <button
@@ -609,7 +648,9 @@ function UserAppLayout() {
                 <img src={appLogo} alt="Tem Aki no Bairro" className="h-11 w-auto max-w-[170px] object-contain" />
                 <div>
                   <div className="text-text-sm font-bold text-text-primary">Menu do aplicativo</div>
-                  <div className="text-text-xs text-text-muted">Nova Terra</div>
+                  <div className="text-text-xs text-text-muted">
+                    {territory.municipality ? "Território selecionado" : "Escolha seu bairro"}
+                  </div>
                 </div>
               </div>
               <button
@@ -625,10 +666,7 @@ function UserAppLayout() {
             <nav className="mt-space-6 space-y-space-2">
               {menuLinks.map((item) => {
                 const Icon = item.icon;
-                const isActive =
-                  item.to === "/app"
-                    ? location.pathname === "/app"
-                    : location.pathname === item.to || (item.to === "/app/categorias" && location.pathname === "/app" && location.hash === "#categorias");
+                const isActive = location.pathname === item.path;
 
                 return (
                   <Link
@@ -710,7 +748,9 @@ function AppRoutes() {
   return (
     <Routes>
       <Route element={<MainLayout />}>
-        <Route index element={<Home />} />
+        <Route index element={<Navigate to="/bairro" replace />} />
+        <Route path="inicio" element={<Home />} />
+        <Route path="bairro" element={<TerritoryEntry variant="site" />} />
         <Route path="directory" element={<Directory />} />
         <Route path="business/:id" element={<BusinessDetails />} />
         <Route path="map" element={<Geolocation />} />
@@ -733,8 +773,10 @@ function AppRoutes() {
       <Route path="financeiro" element={<BillingAssociate />} />
 
       <Route path="app" element={<UserAppLayout />}>
-        <Route index element={<AppHome />} />
-        <Route path="categorias" element={<Navigate to="/app#categorias" replace />} />
+        <Route index element={<Navigate to="/app/bairro" replace />} />
+        <Route path="inicio" element={<AppHome />} />
+        <Route path="bairro" element={<TerritoryEntry variant="app" />} />
+        <Route path="categorias" element={<Navigate to="/app/lista" replace />} />
         <Route path="favoritos" element={<Navigate to="/app/lista?favorites=1" replace />} />
         <Route path="lista" element={<AppDirectory />} />
         <Route path="mapa" element={<Geolocation />} />

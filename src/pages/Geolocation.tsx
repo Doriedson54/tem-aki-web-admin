@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { MapPin, MessageCircle, Navigation, Star } from "lucide-react";
 import { MapComponent, type MapMarker, type MapViewportBounds } from "../components/MapComponent";
@@ -6,16 +6,44 @@ import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import api from "../services/api";
 import type { ApiResponse, Business } from "../types";
-import { NOVA_TERRA_CENTER, NOVA_TERRA_DEFAULT_ZOOM, USER_LOCATION_ZOOM } from "../config/geo";
+import { USER_LOCATION_ZOOM } from "../config/geo";
 import { trackBusinessEvent } from "../services/businessEvents";
 import { buildMapRouteLink, buildWhatsAppLink, calculateDistanceMeters, formatDistance } from "../lib/businessLocation";
+import {
+    EMPTY_TERRITORY,
+    buildTerritoryQuery,
+    buildTerritorySearch,
+    readStoredTerritory,
+    readTerritorySelection,
+} from "../lib/territorySelection";
 
 type BusinessWithDistance = Business & { distance_meters?: number };
 
+// Zoom inicial neutro: o enquadramento real do mapa é calculado a partir dos
+// estabelecimentos do território selecionado (nunca de um bairro fixo).
+const DEFAULT_MAP_ZOOM = 14;
+
 export function Geolocation() {
     const location = useLocation();
-    const [center, setCenter] = useState<[number, number]>(NOVA_TERRA_CENTER);
-    const [zoom, setZoom] = useState<number>(NOVA_TERRA_DEFAULT_ZOOM);
+
+    // PACOTE 2C.1 — O mapa respeita o território selecionado: a seleção vem da
+    // URL atual e, na ausência dela, da preferência memorizada (por IDs).
+    const territory = useMemo(() => {
+        const fromUrl = readTerritorySelection(new URLSearchParams(location.search));
+        if (fromUrl.municipality || fromUrl.neighborhood) return fromUrl;
+        return readStoredTerritory() ?? EMPTY_TERRITORY;
+    }, [location.search]);
+    const territoryQuery = useMemo(() => buildTerritorySearch(territory), [territory]);
+    const withTerritory = useCallback(
+        (path: string) => {
+            if (!territoryQuery) return path;
+            return `${path}${path.includes("?") ? "&" : "?"}${territoryQuery}`;
+        },
+        [territoryQuery]
+    );
+
+    const [center, setCenter] = useState<[number, number] | null>(null);
+    const [zoom, setZoom] = useState<number>(DEFAULT_MAP_ZOOM);
     const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
     const [loading, setLoading] = useState(true);
     const [locating, setLocating] = useState(false);
@@ -33,7 +61,10 @@ export function Geolocation() {
         setLoading(true);
         (async () => {
             try {
-                const resp = await api.get<ApiResponse<Business[]>>("/businesses?limit=200");
+                // Os estabelecimentos são filtrados pelo território selecionado;
+                // o fallback legado de associação é resolvido no backend.
+                const params: Record<string, string | number> = { limit: 200, ...buildTerritoryQuery(territory) };
+                const resp = await api.get<ApiResponse<Business[]>>("/businesses", { params });
                 if (!cancelled && resp.data.success) setBusinesses(resp.data.data || []);
             } finally {
                 if (!cancelled) setLoading(false);
@@ -42,7 +73,7 @@ export function Geolocation() {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [territory]);
 
     const businessesWithCoords = useMemo(
         () =>
@@ -52,6 +83,27 @@ export function Geolocation() {
             ),
         [businesses]
     );
+
+    // Enquadramento territorial: centro calculado a partir dos estabelecimentos
+    // carregados para o município/bairro selecionado (sem coordenadas fixas).
+    const territoryFocus = useMemo<[number, number] | null>(() => {
+        if (!businessesWithCoords.length) return null;
+        const totals = businessesWithCoords.reduce(
+            (acc, business) => {
+                acc.lat += business.latitude;
+                acc.lng += business.longitude;
+                return acc;
+            },
+            { lat: 0, lng: 0 }
+        );
+        return [totals.lat / businessesWithCoords.length, totals.lng / businessesWithCoords.length];
+    }, [businessesWithCoords]);
+
+    // Sem localização do usuário, o mapa abre enquadrado no território.
+    useEffect(() => {
+        if (!territoryFocus) return;
+        setCenter((prev) => prev ?? territoryFocus);
+    }, [territoryFocus]);
 
     const visibleBusinesses = useMemo(() => {
         if (!visibleBounds) return businessesWithCoords;
@@ -154,7 +206,7 @@ export function Geolocation() {
                         )}
                         <div className="mt-space-3 flex flex-col gap-space-2">
                             <Link
-                                to={`${detailsPrefix}/business/${b.id}`}
+                                to={withTerritory(`${detailsPrefix}/business/${b.id}`)}
                                 className="inline-flex items-center justify-center rounded-radius-lg bg-action-primary px-space-3 py-space-2 text-text-xs font-semibold text-text-on-brand"
                             >
                                 Ver Perfil
@@ -192,7 +244,7 @@ export function Geolocation() {
                     </div>
                 ),
             }));
-    }, [businessesWithCoords, detailsPrefix]);
+    }, [businessesWithCoords, detailsPrefix, withTerritory]);
 
     const locateMe = () => {
         setError("");
@@ -234,18 +286,20 @@ export function Geolocation() {
                     </p>
                 </div>
                 <div className="flex flex-wrap gap-space-2">
-                    <Button
-                        variant="secondary"
-                        onClick={() => {
-                            setUserLocation(null);
-                            setCenter(NOVA_TERRA_CENTER);
-                            setZoom(NOVA_TERRA_DEFAULT_ZOOM);
-                            setShowNearbyList(false);
-                            setError("");
-                        }}
-                    >
-                        Nova Terra
-                    </Button>
+                    {territoryFocus && (
+                        <Button
+                            variant="secondary"
+                            onClick={() => {
+                                setUserLocation(null);
+                                setCenter(territoryFocus);
+                                setZoom(DEFAULT_MAP_ZOOM);
+                                setShowNearbyList(false);
+                                setError("");
+                            }}
+                        >
+                            Ver todo o território
+                        </Button>
+                    )}
                     <Button variant="secondary" onClick={locateMe} disabled={locating}>
                         {locating ? "Localizando..." : "Usar minha localização"}
                     </Button>
@@ -274,14 +328,22 @@ export function Geolocation() {
                 </div>
             ) : (
                 <div className="space-y-space-5">
-                    <MapComponent
-                        center={center}
-                        zoom={zoom}
-                        userLocation={userLocation}
-                        markers={markers}
-                        onBoundsChange={setVisibleBounds}
-                        className="h-[52dvh] min-h-[360px] w-full"
-                    />
+                    {center ? (
+                        <MapComponent
+                            center={center}
+                            zoom={zoom}
+                            userLocation={userLocation}
+                            markers={markers}
+                            onBoundsChange={setVisibleBounds}
+                            className="h-[52dvh] min-h-[360px] w-full"
+                        />
+                    ) : (
+                        <Card className="border-border-subtle">
+                            <div className="text-text-sm text-text-secondary">
+                                Nenhum negócio com localização foi encontrado para o território selecionado.
+                            </div>
+                        </Card>
+                    )}
 
                     <Card className="border-border-subtle">
                         <div className="flex items-center justify-between gap-space-4">
@@ -338,7 +400,7 @@ export function Geolocation() {
                                                 </div>
                                                 <div className="flex shrink-0 flex-col gap-space-2">
                                                     <Link
-                                                        to={`${detailsPrefix}/business/${business.id}`}
+                                                        to={withTerritory(`${detailsPrefix}/business/${business.id}`)}
                                                         className="inline-flex items-center justify-center rounded-radius-lg bg-action-primary px-space-4 py-space-2 text-text-xs font-semibold text-text-on-brand"
                                                     >
                                                         Ver Perfil
