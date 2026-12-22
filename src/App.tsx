@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BrowserRouter as Router, Routes, Route, useLocation, Outlet, Link, Navigate, useNavigate } from "react-router-dom";
-import { ArrowLeft, CalendarDays, ChevronDown, CircleCheckBig, Copyright, Grid2x2, Heart, Home as HomeIcon, Info, LocateFixed, Mail, MapPinned, Menu, MessageCircle, Rocket, ShieldCheck, Smartphone, Tag, UserRound, X } from "lucide-react";
+import { ArrowLeft, CalendarDays, ChevronDown, CircleCheckBig, Copyright, Grid2x2, Heart, Home as HomeIcon, Info, LocateFixed, Mail, MapPin, MapPinned, Menu, MessageCircle, Rocket, ShieldCheck, Smartphone, Tag, UserRound, X } from "lucide-react";
 import { MainLayout } from "./layouts/MainLayout";
 import { Home } from "./pages/Home";
 import { Directory } from "./pages/Directory";
@@ -583,14 +583,25 @@ function UserAppLayout() {
           <Link to={withTerritory("/app/lista")} className="flex min-w-0 items-center gap-space-3">
             <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
           </Link>
-          <button
-            type="button"
-            onClick={() => setMenuOpen(true)}
-            className="inline-flex h-11 w-11 items-center justify-center rounded-radius-xl border border-border-subtle bg-surface-subtle text-text-primary"
-            aria-label="Abrir menu"
-          >
-            <Menu className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-space-2">
+            <Link
+              to={withTerritory("/app/bairro")}
+              className="inline-flex h-11 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-[#B86A1A]"
+              title="Trocar de bairro"
+              aria-label="Trocar de bairro"
+            >
+              <MapPin className="h-4 w-4" />
+              <span className="hidden sm:inline">Trocar de bairro</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-radius-xl border border-border-subtle bg-surface-subtle text-text-primary"
+              aria-label="Abrir menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          </div>
         </div>
       </header>
       <main

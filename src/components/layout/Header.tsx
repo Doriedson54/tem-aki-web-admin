@@ -1,5 +1,5 @@
 import { Button } from "../ui/Button";
-import { Menu, X, User as UserIcon, LogOut, Heart, LayoutDashboard } from "lucide-react";
+import { Menu, X, User as UserIcon, LogOut, Heart, LayoutDashboard, MapPin } from "lucide-react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useAuth } from "../../contexts/AuthContext";
@@ -82,6 +82,17 @@ export function Header() {
                     <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 md:h-11 w-auto max-w-[210px] object-contain" />
                 </Link>
 
+                <div className="flex items-center gap-space-2 md:gap-space-4">
+                <Link
+                    to={withTerritory("/bairro")}
+                    className="inline-flex h-10 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-action-primary transition-colors hover:bg-surface-card"
+                    title="Trocar de bairro"
+                    aria-label="Trocar de bairro"
+                >
+                    <MapPin className="h-4 w-4" />
+                    <span className="hidden sm:inline">Trocar de bairro</span>
+                </Link>
+
                 <nav className="hidden md:flex items-center gap-space-6">
                     <Link to="/bairro" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início</Link>
                     <Link to={withTerritory("/directory")} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Buscar Negócios</Link>
@@ -159,9 +170,10 @@ export function Header() {
                     )}
                 </nav>
 
-                <button className="md:hidden text-gray-700 hover:text-blue-600" onClick={toggleMenu}>
+                <button className="md:hidden text-gray-700 hover:text-blue-600" onClick={toggleMenu} aria-label={isMenuOpen ? "Fechar menu" : "Abrir menu"}>
                     {isMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
                 </button>
+                </div>
             </div>
 
             {isMenuOpen && (

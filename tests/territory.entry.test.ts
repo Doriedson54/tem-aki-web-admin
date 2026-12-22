@@ -130,9 +130,12 @@ test('tela territorial reutiliza o TerritorySelector e o botão de entrada', () 
   assert.match(entrySource, /ENTRAR NO BAIRRO/);
 });
 
-test('tela territorial memoriza a escolha confirmada e abre a página do bairro', () => {
+test('tela territorial memoriza a escolha confirmada e abre a página inicial do bairro', () => {
   assert.match(entrySource, /writeStoredTerritory\(selection\)/);
-  assert.match(entrySource, /const directoryPath = isApp \? "\/app\/lista" : "\/directory"/);
+  // PACOTE 9 — o destino é a página inicial visual do bairro (site e app), não a
+  // busca inteligente, que continua acessível pela navegação normal.
+  assert.match(entrySource, /const homePath = isApp \? "\/app\/inicio" : "\/inicio"/);
+  assert.doesNotMatch(entrySource, /isApp \? "\/app\/lista" : "\/directory"/);
   // A navegação acontece somente dentro de handleEnter (não entra automaticamente).
   assert.match(entrySource, /const handleEnter = \(\) => \{[\s\S]*?navigate\(/);
   assert.equal((entrySource.match(/navigate\(/g) || []).length, 1);
@@ -290,4 +293,34 @@ test('os detalhes retornam à listagem mantendo o território selecionado', () =
     siteDetailsSource,
     /withTerritory\(backTo \|\| \(mode === "app" \? "\/app" : "\/directory"\)\)/,
   );
+});
+
+// ---------------------------------------------------------------------------
+// PACOTE 9 — Refinamento da experiência territorial
+// ---------------------------------------------------------------------------
+
+test('a seleção territorial oferece mapa interativo e lista visual de bairros', () => {
+  // Reutiliza a infraestrutura de mapas existente (MapComponent).
+  assert.match(entrySource, /from "\.\.\/components\/MapComponent"/);
+  assert.match(entrySource, /<MapComponent/);
+  // O mapa só usa coordenadas territoriais confiáveis — nunca inventadas.
+  assert.match(entrySource, /center_lat/);
+  assert.match(entrySource, /center_lng/);
+  assert.match(entrySource, /Number\.isFinite/);
+  // Seleção pelo mapa (marcadores) e pela lista (cartões).
+  assert.match(entrySource, /markers=\{mapMarkers\}/);
+  assert.match(entrySource, /onClick: \(\) => handleNeighborhoodChange\(item\.id\)/);
+  assert.match(entrySource, /Bairros disponíveis/);
+  // O aviso de provedor é omitido na tela ilustrativa de seleção.
+  assert.match(entrySource, /hideProviderNotice/);
+});
+
+test('o cabeçalho do site destaca "Trocar de bairro" junto ao menu', () => {
+  assert.match(headerSource, /Trocar de bairro/);
+  assert.match(headerSource, /withTerritory\("\/bairro"\)/);
+});
+
+test('o cabeçalho do aplicativo destaca "Trocar de bairro" junto ao menu', () => {
+  assert.match(appSource, /Trocar de bairro/);
+  assert.match(appSource, /withTerritory\("\/app\/bairro"\)/);
 });

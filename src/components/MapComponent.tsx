@@ -46,6 +46,9 @@ interface MapComponentProps {
     className?: string;
     onBoundsChange?: (bounds: MapViewportBounds) => void;
     onMapClick?: (position: [number, number]) => void;
+    // Quando true, omite o aviso de fallback "Mapbox não configurado". Usado
+    // pela tela de seleção territorial, onde o mapa é apenas ilustrativo.
+    hideProviderNotice?: boolean;
 }
 
 function MapViewSync({ center, zoom }: { center: [number, number]; zoom: number }) {
@@ -177,9 +180,11 @@ export function MapComponent(props: MapComponentProps) {
 
     return (
         <div className="space-y-space-3">
-            <div className="rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-4 py-space-3 text-text-sm text-text-secondary">
-                Mapa temporariamente indisponível. Token Mapbox não configurado.
-            </div>
+            {!props.hideProviderNotice && (
+                <div className="rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-4 py-space-3 text-text-sm text-text-secondary">
+                    Mapa temporariamente indisponível. Token Mapbox não configurado.
+                </div>
+            )}
             <LeafletMapComponent {...props} />
         </div>
     );
