@@ -83,6 +83,8 @@ export function Header() {
                 </Link>
 
                 <div className="flex items-center gap-space-2 md:gap-space-4">
+                {/* Oculta o atalho apenas na própria Tela de Abertura territorial. */}
+                {location.pathname !== "/bairro" && (
                 <Link
                     to={withTerritory("/bairro")}
                     className="inline-flex h-10 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-action-primary transition-colors hover:bg-surface-card"
@@ -92,6 +94,7 @@ export function Header() {
                     <MapPin className="h-4 w-4" />
                     <span className="hidden sm:inline">Trocar de bairro</span>
                 </Link>
+                )}
 
                 <nav className="hidden md:flex items-center gap-space-6">
                     <Link to="/bairro" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início</Link>

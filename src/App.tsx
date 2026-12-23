@@ -584,15 +584,17 @@ function UserAppLayout() {
             <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
           </Link>
           <div className="flex items-center gap-space-2">
-            <Link
-              to={withTerritory("/app/bairro")}
-              className="inline-flex h-11 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-[#B86A1A]"
-              title="Trocar de bairro"
-              aria-label="Trocar de bairro"
-            >
-              <MapPin className="h-4 w-4" />
-              <span className="hidden sm:inline">Trocar de bairro</span>
-            </Link>
+            {location.pathname !== "/app/bairro" && (
+              <Link
+                to={withTerritory("/app/bairro")}
+                className="inline-flex h-11 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-[#B86A1A]"
+                title="Trocar de bairro"
+                aria-label="Trocar de bairro"
+              >
+                <MapPin className="h-4 w-4" />
+                <span className="hidden sm:inline">Trocar de bairro</span>
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => setMenuOpen(true)}

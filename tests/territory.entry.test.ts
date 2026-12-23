@@ -127,7 +127,8 @@ const appDirectorySource = readFileSync(
 test('tela territorial reutiliza o TerritorySelector e o botão de entrada', () => {
   assert.match(entrySource, /from "\.\.\/components\/TerritorySelector"/);
   assert.equal((entrySource.match(/<TerritorySelector/g) || []).length, 1);
-  assert.match(entrySource, /ENTRAR NO BAIRRO/);
+  // PACOTE 10 — o botão principal passou a "ACESSAR MEU BAIRRO".
+  assert.match(entrySource, /ACESSAR MEU BAIRRO/);
 });
 
 test('tela territorial memoriza a escolha confirmada e abre a página inicial do bairro', () => {
@@ -299,7 +300,7 @@ test('os detalhes retornam à listagem mantendo o território selecionado', () =
 // PACOTE 9 — Refinamento da experiência territorial
 // ---------------------------------------------------------------------------
 
-test('a seleção territorial oferece mapa interativo e lista visual de bairros', () => {
+test('a seleção territorial oferece mapa interativo e seleção sincronizada', () => {
   // Reutiliza a infraestrutura de mapas existente (MapComponent).
   assert.match(entrySource, /from "\.\.\/components\/MapComponent"/);
   assert.match(entrySource, /<MapComponent/);
@@ -307,12 +308,80 @@ test('a seleção territorial oferece mapa interativo e lista visual de bairros'
   assert.match(entrySource, /center_lat/);
   assert.match(entrySource, /center_lng/);
   assert.match(entrySource, /Number\.isFinite/);
-  // Seleção pelo mapa (marcadores) e pela lista (cartões).
+  // Seleção pelo mapa (marcadores) sincronizada com os campos territoriais.
   assert.match(entrySource, /markers=\{mapMarkers\}/);
   assert.match(entrySource, /onClick: \(\) => handleNeighborhoodChange\(item\.id\)/);
-  assert.match(entrySource, /Bairros disponíveis/);
-  // O aviso de provedor é omitido na tela ilustrativa de seleção.
+  // O aviso de provedor é omitido na tela de seleção.
   assert.match(entrySource, /hideProviderNotice/);
+});
+
+// ---------------------------------------------------------------------------
+// PACOTE 10 — Redesign da Tela de Abertura
+// ---------------------------------------------------------------------------
+
+const brandingSource = readFileSync(
+  fileURLToPath(new URL('../src/config/branding.ts', import.meta.url)),
+  'utf8',
+);
+
+test('a Tela de Abertura apresenta a logomarca oficial centralizada', () => {
+  // Reutiliza a logomarca central da identidade visual (não recria nem substitui).
+  assert.match(entrySource, /import \{ appLogo \} from "\.\.\/config\/branding"/);
+  assert.match(entrySource, /src=\{appLogo\}/);
+  assert.match(entrySource, /alt="Tem Aki no Bairro"/);
+  // A identidade visual é definida pela configuração oficial de marca.
+  assert.match(brandingSource, /export const appLogo/);
+});
+
+test('a Tela de Abertura segue a composição de referência (chamada, seções e mapa)', () => {
+  assert.match(entrySource, /Tenha os negócios do seu bairro na sua mão\./);
+  assert.match(entrySource, /Encontre comércios, serviços, profissionais e instituições locais\./);
+  assert.match(entrySource, /Encontre seu bairro no mapa/);
+  assert.match(entrySource, /Escolha onde deseja acessar/);
+  assert.match(entrySource, /<MapComponent/);
+});
+
+test('a Tela de Abertura usa apenas os tons oficiais (marrom e dourado escuro)', () => {
+  // Cores oficiais (design-tokens.css): marrom #3B2A20 e dourado escuro
+  // #A85A1C / #8E4A14. Nenhuma paleta nova foi introduzida.
+  assert.match(entrySource, /#3B2A20/);
+  assert.match(entrySource, /#A85A1C/);
+  assert.match(entrySource, /#8E4A14/);
+  // Fundo: imagem oficial de ouro (Back_TAnB_Ouro1) clareada/suavizada +
+  // véu leve em tons oficiais (a imagem permanece visível como fundo).
+  assert.match(entrySource, /import backTAnBOuro from "\.\.\/assets\/Back_TAnB_Ouro1\.jpg"/);
+  assert.match(entrySource, /backgroundImage: `url\(\$\{backTAnBOuro\}\)`/);
+  assert.match(entrySource, /filter: "brightness\(1\.12\) contrast\(0\.92\) saturate\(0\.92\)"/);
+  assert.match(entrySource, /rgba\(255, 247, 240, 0\.40\)/);
+  assert.match(entrySource, /rgba\(242, 232, 224, 0\.58\)/);
+  // Tipografia sobre os tokens oficiais.
+  assert.match(entrySource, /text-text-primary/);
+});
+
+test('a Tela de Abertura não exibe "Trocar de bairro", mas o botão segue nas demais telas', () => {
+  // Site: o cabeçalho oculta o atalho somente na própria tela de seleção.
+  assert.match(headerSource, /location\.pathname !== "\/bairro"/);
+  // App: o cabeçalho oculta o atalho somente na própria tela de seleção.
+  assert.match(appSource, /location\.pathname !== "\/app\/bairro"/);
+  // O atalho continua existindo para as demais páginas (site e app).
+  assert.match(headerSource, /Trocar de bairro/);
+  assert.match(appSource, /Trocar de bairro/);
+});
+
+test('a Tela de Abertura mantém município e bairro sincronizados com o mapa', () => {
+  assert.match(entrySource, /const mapMarkers = useMemo<MapMarker\[\]>/);
+  assert.match(entrySource, /onClick: \(\) => handleNeighborhoodChange\(item\.id\)/);
+  assert.match(entrySource, /onClick: \(\) => handleMunicipalityChange\(item\.id\)/);
+  assert.match(entrySource, /markers=\{mapMarkers\}/);
+  // Seleção por campos e por mapa convergem para a mesma seleção territorial.
+  assert.match(entrySource, /onMunicipalityChange=\{handleMunicipalityChange\}/);
+  assert.match(entrySource, /onNeighborhoodChange=\{handleNeighborhoodChange\}/);
+});
+
+test('o botão "ACESSAR MEU BAIRRO" desabilita sem seleção e abre a página inicial (site e app)', () => {
+  assert.match(entrySource, /ACESSAR MEU BAIRRO/);
+  assert.match(entrySource, /disabled=\{!canEnter\}/);
+  assert.match(entrySource, /const homePath = isApp \? "\/app\/inicio" : "\/inicio"/);
 });
 
 test('o cabeçalho do site destaca "Trocar de bairro" junto ao menu', () => {
