@@ -515,7 +515,8 @@ function UserAppLayout() {
   }, [menuOpen, menuTransitionMs]);
 
   const menuLinks = [
-    { label: "Início", to: withTerritory("/app/lista"), path: "/app/lista", icon: HomeIcon },
+    // PACOTE 11 — "Início" retorna à tela principal do bairro atual (não à busca).
+    { label: "Início", to: withTerritory("/app/inicio"), path: "/app/inicio", icon: HomeIcon },
     { label: "Categorias", to: withTerritory("/app/lista"), path: "/app/lista", icon: Grid2x2 },
     { label: "Favoritos", to: withTerritory("/app/lista?favorites=1"), path: "/app/lista", icon: Heart },
     { label: "Mapa", to: withTerritory("/app/mapa"), path: "/app/mapa", icon: MapPinned },
@@ -552,10 +553,11 @@ function UserAppLayout() {
 
   const bottomNavLinks = [
     {
+      // PACOTE 11 — "Início" retorna à tela principal do bairro atual.
       label: "Início",
-      to: withTerritory("/app/lista"),
+      to: withTerritory("/app/inicio"),
       icon: HomeIcon,
-      isActive: location.pathname === "/app/lista" && !favoritesOnly && !hasCategoryFilter,
+      isActive: location.pathname === "/app/inicio",
     },
     {
       label: "Categorias",
@@ -580,19 +582,19 @@ function UserAppLayout() {
         style={{ paddingTop: "env(safe-area-inset-top, 0px)" }}
       >
         <div className="container mx-auto flex h-16 items-center justify-between px-space-4">
-          <Link to={withTerritory("/app/lista")} className="flex min-w-0 items-center gap-space-3">
-            <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 w-auto max-w-[180px] object-contain" />
+          <Link to={withTerritory("/app/inicio")} className="flex min-w-0 items-center gap-space-3">
+            <img src={appLogo} alt="Tem Aki no Bairro" className="h-9 w-auto max-w-[132px] object-contain sm:h-10 sm:max-w-[180px]" />
           </Link>
           <div className="flex items-center gap-space-2">
             {location.pathname !== "/app/bairro" && (
               <Link
                 to={withTerritory("/app/bairro")}
-                className="inline-flex h-11 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-[#B86A1A]"
+                className="inline-flex h-10 items-center gap-space-1 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-2 text-[0.72rem] font-semibold text-[#B86A1A] sm:h-11 sm:gap-space-2 sm:px-space-3 sm:text-text-sm"
                 title="Trocar de bairro"
                 aria-label="Trocar de bairro"
               >
-                <MapPin className="h-4 w-4" />
-                <span className="hidden sm:inline">Trocar de bairro</span>
+                <MapPin className="h-4 w-4 shrink-0" />
+                <span className="whitespace-nowrap">Trocar de bairro</span>
               </Link>
             )}
             <button

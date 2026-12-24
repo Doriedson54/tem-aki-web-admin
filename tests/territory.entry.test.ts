@@ -163,9 +163,13 @@ test('rotas territoriais do site e do app preservam as rotas existentes', () => 
   assert.match(appSource, /path="financeiro"/);
 });
 
-test('homes oferecem entrada na tela territorial (site e app)', () => {
-  assert.match(homeSource, /navigate\('\/bairro'\)/);
-  assert.match(appHomeSource, /to="\/app\/bairro"/);
+test('a entrada territorial do site e do app segue pelo cabeçalho ("Trocar de bairro")', () => {
+  // PACOTE 11 — o botão "Entrar no bairro" foi removido tanto da tela principal
+  // do bairro no app quanto na home do site; a troca de território segue pelo
+  // cabeçalho ("Trocar de bairro").
+  assert.doesNotMatch(homeSource, /Entrar no bairro/);
+  assert.doesNotMatch(appHomeSource, /Entrar no bairro/);
+  assert.match(appSource, /withTerritory\("\/app\/bairro"\)/);
 });
 
 test('páginas do bairro oferecem "Trocar de bairro" levando a seleção atual', () => {
@@ -209,9 +213,10 @@ test('o destino de #categorias não depende mais da Home', () => {
   assert.doesNotMatch(appSource, /#categorias/);
 });
 
-test('links "Início" do site levam à seleção territorial', () => {
-  assert.match(headerSource, /<Link to="\/bairro"[^>]*>Início<\/Link>/);
-  assert.match(footerSource, /<Link to="\/bairro"[^>]*>Início<\/Link>/);
+test('links "Início" do site levam à tela principal do bairro', () => {
+  // PACOTE 11 — "Início" abre a tela principal do bairro atual (não a seleção).
+  assert.match(headerSource, /<Link to=\{withTerritory\("\/inicio"\)\}[^>]*>Início<\/Link>/);
+  assert.match(footerSource, /<Link to=\{withTerritory\("\/inicio"\)\}[^>]*>Início<\/Link>/);
 });
 
 test('a navegação interna do site preserva o território', () => {
@@ -392,4 +397,86 @@ test('o cabeçalho do site destaca "Trocar de bairro" junto ao menu', () => {
 test('o cabeçalho do aplicativo destaca "Trocar de bairro" junto ao menu', () => {
   assert.match(appSource, /Trocar de bairro/);
   assert.match(appSource, /withTerritory\("\/app\/bairro"\)/);
+});
+
+// ---------------------------------------------------------------------------
+// PACOTE 11 — Correções da Tela Principal do Bairro
+// ---------------------------------------------------------------------------
+
+test('a navegação do app leva "Início" à tela principal do bairro (/app/inicio)', () => {
+  // Logomarca do cabeçalho do app.
+  assert.match(appSource, /<Link to=\{withTerritory\("\/app\/inicio"\)\} className="flex min-w-0/);
+  // Opção "Início" do menu sanduíche.
+  assert.match(appSource, /\{ label: "Início", to: withTerritory\("\/app\/inicio"\), path: "\/app\/inicio"/);
+  // Botão "Início" da barra inferior, ativo na tela principal do bairro.
+  assert.match(
+    appSource,
+    /label: "Início",\s*\n\s*to: withTerritory\("\/app\/inicio"\),\s*\n\s*icon: HomeIcon,\s*\n\s*isActive: location\.pathname === "\/app\/inicio"/,
+  );
+  // "Início" não aponta mais para a busca inteligente (/app/lista).
+  assert.doesNotMatch(appSource, /\{ label: "Início", to: withTerritory\("\/app\/lista"\)/);
+});
+
+test('a navegação do site leva "Início" à tela principal do bairro (/inicio)', () => {
+  // Logomarca do cabeçalho do site.
+  assert.match(headerSource, /<Link to=\{withTerritory\("\/inicio"\)\} className="flex items-center gap-3 h-full/);
+  // Opção "Início" do menu do site (desktop e mobile).
+  assert.match(
+    headerSource,
+    /<Link to=\{withTerritory\("\/inicio"\)\} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início<\/Link>/,
+  );
+  // Rodapé do site.
+  assert.match(footerSource, /<Link to=\{withTerritory\("\/inicio"\)\}[^>]*>Início<\/Link>/);
+});
+
+test('a tela principal do bairro identifica o território de forma dinâmica', () => {
+  // Substitui o texto genérico por bairro + município — UF.
+  assert.doesNotMatch(appHomeSource, /Território ativo no app/);
+  assert.doesNotMatch(appHomeSource, /"Bairro selecionado"/);
+  // Resolve os nomes pelas APIs territoriais existentes (sem inventar dados).
+  assert.match(appHomeSource, /api\.get<ApiResponse<Municipality\[\]>>\("\/municipalities"\)/);
+  assert.match(
+    appHomeSource,
+    /api\.get<ApiResponse<Neighborhood\[\]>>\("\/neighborhoods", \{ params: \{ municipality: municipalityId \} \}\)/,
+  );
+  assert.match(appHomeSource, /const locationTitle = neighborhoodLabel \|\| municipalityLabel \|\| "Escolha seu bairro"/);
+  assert.match(appHomeSource, /\[municipalityLabel, stateLabel\]\.filter\(Boolean\)\.join\(" — "\)/);
+});
+
+test('a tela principal do bairro usa a imagem própria do Residencial Nova Era', () => {
+  // Mesma estrutura/componentes; a única diferença é a imagem de fundo do bairro.
+  assert.match(appHomeSource, /import resNovaEra from "\.\.\/assets\/Res_Nova_Era\.jpeg"/);
+  // A troca usa o NOME resolvido do bairro (sem inventar IDs/slugs territoriais).
+  assert.match(appHomeSource, /\/nova\\s\*era\/i\.test\(neighborhoodLabel\)/);
+  assert.match(appHomeSource, /const heroImage = isNovaEra \? resNovaEra : heroBg/);
+  // A imagem atual permanece como padrão dos demais bairros.
+  assert.match(appHomeSource, /import heroBg from "\.\.\/assets\/hero-bg\.jpg"/);
+});
+
+test('a tela principal do bairro não exibe mais o botão "Entrar no bairro"', () => {
+  assert.doesNotMatch(appHomeSource, /Entrar no bairro/);
+  assert.doesNotMatch(homeSource, /Entrar no bairro/);
+  assert.doesNotMatch(appHomeSource, /to="\/app\/bairro"/);
+  // Busca e navegação por categorias continuam disponíveis.
+  assert.match(appHomeSource, /Buscar negócios/);
+  assert.match(appHomeSource, /Navegar por categorias/);
+  assert.match(appHomeSource, /Ver Categorias/);
+});
+
+test('o botão "Trocar de bairro" exibe o texto também em telas menores', () => {
+  for (const source of [appSource, headerSource]) {
+    assert.match(source, /<span className="whitespace-nowrap">Trocar de bairro<\/span>/);
+    // O texto deixou de ser oculto em telas estreitas.
+    assert.doesNotMatch(source, /hidden sm:inline">Trocar de bairro/);
+  }
+  // A ação continua levando à seleção territorial, preservando o território.
+  assert.match(appSource, /to=\{withTerritory\("\/app\/bairro"\)\}/);
+  assert.match(headerSource, /to=\{withTerritory\("\/bairro"\)\}/);
+});
+
+test('a imagem de fundo da tela principal do bairro ganhou visibilidade e brilho', () => {
+  assert.match(appHomeSource, /filter: "brightness\(1\.15\) saturate\(1\.05\) contrast\(1\.02\)"/);
+  // Removeu o desfoque e a película preta opaca anterior.
+  assert.doesNotMatch(appHomeSource, /scale-105 blur-\[3px\]/);
+  assert.doesNotMatch(appHomeSource, /bg-black\/35/);
 });

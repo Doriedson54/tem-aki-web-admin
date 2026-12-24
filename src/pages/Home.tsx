@@ -326,17 +326,6 @@ export function Home() {
                         <Button className="w-full md:w-auto h-12 px-space-12 text-lg" onClick={handleSearch}>Localizar Agora</Button>
                     </div>
 
-                    <div className="mt-space-4 flex justify-center">
-                        <Button
-                            variant="secondary"
-                            className="h-12 px-space-8 text-lg"
-                            onClick={() => navigate('/bairro')}
-                        >
-                            <MapPin className="mr-space-2 h-5 w-5" />
-                            Entrar no bairro
-                        </Button>
-                    </div>
-
                     <div className="mt-space-4 flex items-center justify-center gap-space-2 text-text-sm opacity-80">
                         <MapPin className="h-4 w-4" />
                         {territory.municipality

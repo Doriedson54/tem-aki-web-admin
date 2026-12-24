@@ -78,8 +78,8 @@ export function Header() {
     return (
         <header className="fixed top-0 left-0 w-full z-50 bg-surface-section border-b border-border-default shadow-sm text-sm">
             <div className="container mx-auto px-4 h-16 flex items-center justify-between">
-                <Link to="/bairro" className="flex items-center gap-3 h-full text-action-primary hover:opacity-90 transition-opacity">
-                    <img src={appLogo} alt="Tem Aki no Bairro" className="h-10 md:h-11 w-auto max-w-[210px] object-contain" />
+                <Link to={withTerritory("/inicio")} className="flex items-center gap-3 h-full text-action-primary hover:opacity-90 transition-opacity">
+                    <img src={appLogo} alt="Tem Aki no Bairro" className="h-9 md:h-11 w-auto max-w-[140px] sm:max-w-[210px] object-contain" />
                 </Link>
 
                 <div className="flex items-center gap-space-2 md:gap-space-4">
@@ -87,17 +87,17 @@ export function Header() {
                 {location.pathname !== "/bairro" && (
                 <Link
                     to={withTerritory("/bairro")}
-                    className="inline-flex h-10 items-center gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-3 text-text-sm font-semibold text-action-primary transition-colors hover:bg-surface-card"
+                    className="inline-flex h-9 sm:h-10 items-center gap-space-1 sm:gap-space-2 rounded-radius-xl border border-border-subtle bg-surface-subtle px-space-2 sm:px-space-3 text-[0.72rem] sm:text-text-sm font-semibold text-action-primary transition-colors hover:bg-surface-card"
                     title="Trocar de bairro"
                     aria-label="Trocar de bairro"
                 >
-                    <MapPin className="h-4 w-4" />
-                    <span className="hidden sm:inline">Trocar de bairro</span>
+                    <MapPin className="h-4 w-4 shrink-0" />
+                    <span className="whitespace-nowrap">Trocar de bairro</span>
                 </Link>
                 )}
 
                 <nav className="hidden md:flex items-center gap-space-6">
-                    <Link to="/bairro" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início</Link>
+                    <Link to={withTerritory("/inicio")} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Início</Link>
                     <Link to={withTerritory("/directory")} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Buscar Negócios</Link>
                     <Link to={withTerritory("/map")} className="text-text-secondary hover:text-action-primary font-medium transition-colors">Mapa</Link>
                     <Link to="/about" className="text-text-secondary hover:text-action-primary font-medium transition-colors">Sobre</Link>
@@ -202,7 +202,7 @@ export function Header() {
                         </div>
                     )}
 
-                    <Link to="/bairro" className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Início</Link>
+                    <Link to={withTerritory("/inicio")} className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Início</Link>
                     <Link to={withTerritory("/directory")} className="text-text-secondary hover:text-action-primary font-medium p-space-2 border-b border-surface-subtle" onClick={toggleMenu}>Buscar Negócios</Link>
 
                     {user ? (

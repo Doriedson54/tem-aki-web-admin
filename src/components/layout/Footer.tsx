@@ -44,7 +44,7 @@ export function Footer() {
                     <div>
                         <h4 className="font-semibold text-white mb-space-4">Navegação</h4>
                         <ul className="space-y-space-2">
-                            <li><Link to="/bairro" className="text-text-muted hover:text-white transition-colors">Início</Link></li>
+                            <li><Link to={withTerritory("/inicio")} className="text-text-muted hover:text-white transition-colors">Início</Link></li>
                             <li><Link to={withTerritory("/directory")} className="text-text-muted hover:text-white transition-colors">Categorias</Link></li>
                             <li><Link to="/admin" className="text-text-muted hover:text-white transition-colors">Cadastrar Empresa</Link></li>
                             <li><Link to="/download" className="text-text-muted hover:text-white transition-colors">Instalar aplicativo</Link></li>

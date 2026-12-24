@@ -2,11 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, GraduationCap, Landmark, LibraryBig, MapPin, Search, Star, Store, Wrench } from "lucide-react";
 import api from "../services/api";
-import type { ApiResponse, Business, Category, Subcategory } from "../types";
+import type { ApiResponse, Business, Category, Municipality, Neighborhood, Subcategory } from "../types";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Input } from "../components/ui/Input";
 import heroBg from "../assets/hero-bg.jpg";
+import resNovaEra from "../assets/Res_Nova_Era.jpeg";
 import { appLogoAlt } from "../config/branding";
 import {
   EMPTY_TERRITORY,
@@ -120,6 +121,14 @@ export function AppHome() {
   const [allSubcategories, setAllSubcategories] = useState<Subcategory[]>([]);
   const [topBusinesses, setTopBusinesses] = useState<Business[]>([]);
   const [searchTerm, setSearchTerm] = useState("");
+  // PACOTE 11 — Nomes exibidos na identificação territorial. A seleção guarda
+  // apenas IDs; os nomes são resolvidos pelas APIs territoriais já existentes
+  // (municípios e bairros do município escolhido), sem inventar dados.
+  const [territoryNames, setTerritoryNames] = useState<{
+    municipalityName: string;
+    state: string;
+    neighborhoodName: string;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -167,6 +176,70 @@ export function AppHome() {
     };
   }, [territory]);
 
+  // PACOTE 11 — Resolve o nome do município/estado e do bairro selecionados para
+  // a identificação territorial da tela principal. Usa as mesmas fontes do
+  // seletor territorial; em qualquer falha a identificação volta ao estado neutro.
+  useEffect(() => {
+    const municipalityId = territory.municipality;
+    const neighborhoodId = territory.neighborhood;
+
+    if (!municipalityId && !neighborhoodId) {
+      setTerritoryNames(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const [municipalitiesResponse, neighborhoodsResponse] = await Promise.all([
+          api.get<ApiResponse<Municipality[]>>("/municipalities"),
+          municipalityId
+            ? api.get<ApiResponse<Neighborhood[]>>("/neighborhoods", { params: { municipality: municipalityId } })
+            : Promise.resolve(null),
+        ]);
+        if (cancelled) return;
+
+        const municipalities = Array.isArray(municipalitiesResponse.data?.data) ? municipalitiesResponse.data.data : [];
+        const neighborhoods =
+          neighborhoodsResponse && Array.isArray(neighborhoodsResponse.data?.data) ? neighborhoodsResponse.data.data : [];
+
+        const municipality = municipalities.find((item) => item.id === municipalityId) ?? null;
+        const neighborhood = neighborhoods.find((item) => item.id === neighborhoodId) ?? null;
+
+        setTerritoryNames({
+          municipalityName: municipality?.name ?? "",
+          state: municipality?.state ?? "",
+          neighborhoodName: neighborhood?.name ?? "",
+        });
+      } catch {
+        if (!cancelled) setTerritoryNames(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [territory.municipality, territory.neighborhood]);
+
+  // PACOTE 11 — Identificação territorial dinâmica (bairro + município — UF).
+  const neighborhoodLabel = (territoryNames?.neighborhoodName || "").trim();
+  const municipalityLabel = (territoryNames?.municipalityName || "").trim();
+  const stateLabel = (territoryNames?.state || "").trim();
+  const locationTitle = neighborhoodLabel || municipalityLabel || "Escolha seu bairro";
+  const locationSubtitle = neighborhoodLabel
+    ? [municipalityLabel, stateLabel].filter(Boolean).join(" — ")
+    : municipalityLabel
+      ? "Selecione um bairro"
+      : "Toque em Trocar de bairro";
+
+  // PACOTE 11 — Imagem de fundo por bairro. O Residencial Nova Era usa sua
+  // imagem própria (Res_Nova_Era.jpeg); os demais bairros usam a imagem atual.
+  // A correspondência usa o NOME resolvido do bairro (dado já existente na
+  // seleção), sem inventar identificadores territoriais.
+  const isNovaEra = /nova\s*era/i.test(neighborhoodLabel);
+  const heroImage = isNovaEra ? resNovaEra : heroBg;
+
   const displayedCategories = useMemo(() => categories.slice(0, 4), [categories]);
 
   const subcategoryCountByCategory = useMemo(() => {
@@ -192,16 +265,20 @@ export function AppHome() {
   return (
     <div className="min-h-screen bg-[#F6F1EB] pb-space-8">
       <section className="relative overflow-hidden">
+        {/* PACOTE 11 — Imagem de fundo mais visível (brilho/saturação leves, sem
+            desfoque) e película de contraste reduzida, preservando a legibilidade
+            dos textos. Vale para Nova Terra e Nova Era, respeitando a imagem de
+            cada bairro. */}
         <div
-          className="absolute inset-0 scale-105 blur-[3px]"
+          className="absolute inset-0"
           style={{
-            backgroundImage: `url(${heroBg})`,
+            backgroundImage: `url(${heroImage})`,
             backgroundSize: "cover",
             backgroundPosition: "center",
+            filter: "brightness(1.15) saturate(1.05) contrast(1.02)",
           }}
         />
-        <div className="absolute inset-0 bg-black/35" />
-        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(255,255,255,0.08),rgba(255,255,255,0)_28%,rgba(246,241,235,0.45)_100%)]" />
+        <div className="absolute inset-0 bg-[linear-gradient(180deg,rgba(22,13,7,0.48)_0%,rgba(22,13,7,0.26)_42%,rgba(246,241,235,0.62)_100%)]" />
 
         <div className="relative container mx-auto px-space-4 pb-9 pt-7">
           <div className="grid min-h-[320px] grid-cols-[minmax(0,1fr)_168px] items-center gap-1">
@@ -211,16 +288,10 @@ export function AppHome() {
                   <MapPin className="h-4 w-4" />
                 </div>
                 <div>
-                  <div className="text-text-sm font-bold text-white">
-                    {territory.neighborhood
-                      ? "Bairro selecionado"
-                      : territory.municipality
-                        ? "Município selecionado"
-                        : "Escolha seu bairro"}
-                  </div>
-                  <div className="text-[13px] text-white/80 whitespace-nowrap">
-                    {territory.municipality ? "Território ativo no app" : "Toque em Entrar no bairro"}
-                  </div>
+                  {/* PACOTE 11 — Identificação territorial dinâmica: bairro
+                      selecionado e, abaixo, município — UF. */}
+                  <div className="text-text-sm font-bold text-white">{locationTitle}</div>
+                  <div className="text-[13px] text-white/85">{locationSubtitle}</div>
                 </div>
               </div>
               <h1 className="max-w-[224px] text-[1.82rem] font-bold leading-[0.98] text-white [text-shadow:0_6px_24px_rgba(0,0,0,0.30)]">
@@ -270,14 +341,6 @@ export function AppHome() {
               Buscar
             </Button>
           </div>
-
-          <Link
-            to="/app/bairro"
-            className="mt-space-4 inline-flex h-12 w-full items-center justify-center gap-space-2 rounded-[16px] border border-[#E7DDD2] bg-white text-text-base font-bold text-[#B86A1A] shadow-[0_10px_22px_rgba(184,106,26,0.10)]"
-          >
-            <MapPin className="h-5 w-5" />
-            Entrar no bairro
-          </Link>
 
           <div className="my-space-5 h-px bg-gradient-to-r from-transparent via-[rgba(184,106,26,0.22)] to-transparent shadow-[0_0_14px_rgba(184,106,26,0.12)]" />
 
